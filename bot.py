@@ -562,6 +562,8 @@ async def process(m, link):
             except Exception as e:
                 print(f"File fail {fname}: {e}", flush=True)
                 errors.append(f"{fname}: {e}")
+                if uid == config.OWNER_ID:
+                    errors.append(f"🔗 (sirf owner ko) direct link, browser me kholke test karo:\n{f['download_url']}")
             finally:
                 if path and os.path.exists(path):
                     os.remove(path)
