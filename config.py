@@ -27,10 +27,12 @@ PRICE_1M = os.getenv("PRICE_1M", "49")
 PRICE_3M = os.getenv("PRICE_3M", "99")
 PRICE_1Y = os.getenv("PRICE_1Y", "299")
 
+# Cloudflare Worker URL (Render IP ka 403 bypass karne ke liye)
+DOWNLOAD_PROXY = os.getenv("DOWNLOAD_PROXY", "").strip()
+
 # Render khud PORT deta hai, local pe 10000
 PORT = int(os.getenv("PORT", "10000"))
 
 # 1.95 GB safety cap (Telegram bot limit 2GB)
 MAX_SIZE = 1950 * 1024 * 1024
-DOWNLOAD_PROXY = os.getenv("DOWNLOAD_PROXY", "")
 DOWNLOAD_DIR = "downloads"
