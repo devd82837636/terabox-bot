@@ -247,13 +247,10 @@ async def _share_download(client, host, surl, data, items, cookie):
     """shorturlinfo se mile sign/shareid/uk ke saath asli dlink maangta hai."""
     sign, ts = data.get("sign"), data.get("timestamp")
     shareid, uk = data.get("shareid"), data.get("uk")
-    print(
-        f"🔎 share fields: sign={'ok' if sign else 'NO'} ts={'ok' if ts else 'NO'} "
-        f"shareid={'ok' if shareid else 'NO'} uk={'ok' if uk else 'NO'}",
-        flush=True,
-    )
-    if not (sign and ts and shareid and uk):
-        return []
+    missing = [n for n, v in (("sign", sign), ("ts", ts), ("shareid", shareid), ("uk", uk)) if not v]
+    print(f"🔎 share fields missing: {missing or 'none'}", flush=True)
+    if missing:
+        return [], f"{host} fields kam: {','.join(missing)}"
     headers = {"User-Agent": UA, "Cookie": cookie, "Referer": f"https://{host}/"}
     js = ""
     try:
@@ -266,6 +263,7 @@ async def _share_download(client, host, surl, data, items, cookie):
     except Exception as e:
         print(f"❌ jsToken page error: {e}", flush=True)
     out = []
+    why = ""
     for f in items:
         params = {
             "app_id": "250528", "channel": "dubox", "clienttype": "0", "web": "1",
@@ -280,22 +278,26 @@ async def _share_download(client, host, surl, data, items, cookie):
             j = r.json()
         except Exception as e:
             print(f"❌ share/download error: {e}", flush=True)
+            why = f"{host} share/download error {str(e)[:40]}"
             continue
-        dl = j.get("dlink") or ((j.get("list") or [{}])[0].get("dlink") if isinstance(j.get("list"), list) else None)
+        lst = j.get("list")
+        dl = j.get("dlink") or ((lst[0].get("dlink") or None) if isinstance(lst, list) and lst and isinstance(lst[0], dict) else None)
         if isinstance(dl, str) and dl.startswith("http"):
             out.append({
                 "name": str(f.get("server_filename") or "terabox_file"),
                 "size": _size_to_bytes(f.get("size") or 0),
                 "download_url": dl,
             })
-    return out
+        else:
+            why = f"{host} share/download errno {j.get('errno')} {str(j.get('errmsg') or j.get('show_msg') or '')[:40]} jsToken={'yes' if js else 'no'}"
+    return out, why
 
 
 # ============ Direct TeraBox shorturlinfo (diagnostic + extractor) ============
 async def _direct_terabox(client, surl, cookie):
     if not cookie:
         return [], "TERABOX_COOKIE khali hai"
-    last = "no response"
+    reasons = []
     for host in ("www.terabox.com", "www.1024tera.com"):
         try:
             r = await client.get(
@@ -310,11 +312,11 @@ async def _direct_terabox(client, surl, cookie):
             print(f"🔎 shorturlinfo {host} HTTP {r.status_code}: {r.text[:600]}", flush=True)
             data = r.json()
         except Exception as e:
-            last = f"{host} error: {str(e)[:60]}"
+            reasons.append(f"{host} error: {str(e)[:50]}")
             print(f"❌ shorturlinfo {host}: {e}", flush=True)
             continue
         if data.get("errno") not in (0, None):
-            last = f"{host} errno {data.get('errno')} {data.get('errmsg', '')}"
+            reasons.append(f"{host} info errno {data.get('errno')} {str(data.get('errmsg', ''))[:30]}")
             continue
         items = [f for f in (data.get("list") or []) if f.get("isdir") in (0, "0", None)]
         out = []
@@ -324,14 +326,15 @@ async def _direct_terabox(client, surl, cookie):
                 out.append({
                     "name": str(f.get("server_filename") or "terabox_file"),
                     "size": _size_to_bytes(f.get("size") or 0),
-                    "download_url": dlink.replace("\\/", "/"),
+                    "download_url": dlink,
                 })
+        why = ""
         if not out and items:
-            out = await _share_download(client, host, surl, data, items, cookie)
+            out, why = await _share_download(client, host, surl, data, items, cookie)
         if out:
             return out, ""
-        last = f"{host}: {len(items)} file(s) mili par dlink nahi"
-    return [], last
+        reasons.append(why or f"{host}: {len(items)} file(s), dlink nahi")
+    return [], " ; ".join(reasons)
 
 
 # ============ wdzone API ============
