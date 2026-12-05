@@ -22,10 +22,13 @@ TERABOX_RE = re.compile(
     re.IGNORECASE,
 )
 
-# terabox.app region-block (errno 460030) deta hai, isliye hata diya
 API_HOSTS = ["https://www.terabox.com", "https://www.1024tera.com"]
 
 DEBUG = []
+
+
+def _log(msg):
+    DEBUG.append(str(msg))
 
 
 def find_link(text):
@@ -56,16 +59,16 @@ def _headers(cookie, host, referer=None):
         "Accept-Language": "en-US,en;q=0.9",
         "Referer": referer or f"{host}/",
         "Origin": host,
+        "X-Requested-With": "XMLHttpRequest",
     }
 
 
 def _json(r, label):
-    """Safe JSON parse. HTML aaye to saaf error."""
     try:
         return r.json()
     except Exception:
-        body = (r.text or "")[:80].replace("\n", " ")
-        raise Exception(f"{label}: JSON nahi mila (HTTP {r.status_code}) {body}")
+        body = (r.text or "")[:60].replace("\n", " ")
+        raise Exception(f"{label}: JSON nahi (HTTP {r.status_code}) {body}")
 
 
 def _find_js_token(html):
@@ -77,130 +80,131 @@ def _find_js_token(html):
     return None
 
 
-# ---------- STEP 1: file list + shareid/uk ----------
-async def _info(c, surl, cookie, host):
-    params = {
-        "app_id": "250528", "web": "1", "channel": "dubox",
-        "clienttype": "0", "root": "1", "shorturl": f"1{surl}",
+def _find_logid(html):
+    for pat in (r'dp-logid=([^&"\'\s]+)', r'"logid"\s*:\s*"([^"]+)"'):
+        m = re.search(pat, html)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _base(token, logid):
+    return {
+        "app_id": "250528", "web": "1", "channel": "dubox", "clienttype": "0",
+        "jsToken": token, "dp-logid": logid,
     }
-    r = await c.get(f"{host}/api/shorturlinfo", params=params,
-                    headers=_headers(cookie, host))
+
+
+# ---------- share page se jsToken + logid ----------
+async def _tokens(c, surl, cookie, host):
+    for u in (f"{host}/sharing/link?surl={surl}", f"{host}/s/1{surl}"):
+        try:
+            r = await c.get(u, headers=_headers(cookie, host))
+        except Exception as e:
+            _log(f"{host} page: {e}")
+            continue
+        token = _find_js_token(r.text)
+        if token:
+            return token, _find_logid(r.text)
+    raise Exception("jsToken nahi mila (cookie expire ya login nahi)")
+
+
+# ---------- shareid + uk ----------
+async def _meta(c, surl, cookie, host, token, logid):
+    p = _base(token, logid)
+    p.update({"shorturl": f"1{surl}", "root": "1"})
+    r = await c.get(f"{host}/api/shorturlinfo", params=p,
+                    headers=_headers(cookie, host,
+                                     f"{host}/sharing/link?surl={surl}"))
     j = _json(r, "shorturlinfo")
     if j.get("errno") != 0:
         raise Exception(f"shorturlinfo errno={j.get('errno')}")
-    files = [f for f in (j.get("list") or []) if str(f.get("isdir")) != "1"]
-    if not files:
-        raise Exception("koi file nahi mili (folder ya private link)")
-    return {
-        "shareid": j.get("shareid"),
-        "uk": j.get("uk"),
-        "files": files,
-    }
+    return j.get("shareid"), j.get("uk"), (j.get("list") or [])
 
 
-# ---------- STEP 2: sign + timestamp ----------
-async def _sign(c, surl, cookie, host):
-    params = {
-        "surl": f"1{surl}", "fields": '["sign","timestamp"]',
-        "channel": "dubox", "web": "1", "app_id": "250528", "clienttype": "0",
-    }
-    r = await c.get(f"{host}/share/tplconfig", params=params,
-                    headers=_headers(cookie, host,
-                                     f"{host}/sharing/link?surl={surl}"))
-    j = _json(r, "tplconfig")
-    data = j.get("data") or {}
-    if j.get("errno") != 0 or not data.get("sign"):
-        raise Exception(f"tplconfig errno={j.get('errno')} (sign nahi mila)")
-    return data["sign"], data.get("timestamp")
-
-
-# ---------- STEP 3: asli dlink ----------
-async def _dlink(c, cookie, host, sign, ts, shareid, uk, fs_id, surl):
-    params = {
-        "app_id": "250528", "web": "1", "channel": "dubox", "clienttype": "0",
-        "sign": sign, "timestamp": ts,
-        "shareid": shareid, "uk": uk, "primaryid": shareid,
-        "product": "share", "nozip": "0", "encrypt": "0",
-        "fid_list": json.dumps([int(fs_id)]),
-    }
-    r = await c.get(f"{host}/share/download", params=params,
-                    headers=_headers(cookie, host,
-                                     f"{host}/sharing/link?surl={surl}"))
-    j = _json(r, "share/download")
-    if j.get("errno") != 0:
-        raise Exception(f"share/download errno={j.get('errno')}")
-    dl = j.get("dlink")
-    if not dl and j.get("list"):
-        dl = (j["list"][0] or {}).get("dlink")
-    if not dl:
-        raise Exception("share/download: dlink khali")
-    return dl
-
-
-# ---------- Backup: jsToken + share/list ----------
-async def _share_list(c, surl, cookie, host):
-    page = await c.get(f"{host}/sharing/link?surl={surl}",
-                       headers=_headers(cookie, host))
-    token = _find_js_token(page.text)
-    if not token:
-        raise Exception("jsToken nahi mila")
-    params = {
-        "app_id": "250528", "web": "1", "channel": "dubox", "clienttype": "0",
-        "jsToken": token, "page": "1", "num": "100", "by": "name",
-        "order": "asc", "shorturl": surl, "root": "1",
+# ---------- file list (fs_id ke saath) ----------
+async def _list(c, surl, cookie, host, token, logid):
+    p = _base(token, logid)
+    p.update({
+        "shorturl": surl, "root": "1", "page": "1", "num": "100",
+        "by": "name", "order": "asc",
         "site_referer": f"{host}/sharing/link?surl={surl}",
-    }
-    r = await c.get(f"{host}/share/list", params=params,
+    })
+    r = await c.get(f"{host}/share/list", params=p,
                     headers=_headers(cookie, host,
                                      f"{host}/sharing/link?surl={surl}"))
     j = _json(r, "share/list")
     if j.get("errno") != 0 or not j.get("list"):
         raise Exception(f"share/list errno={j.get('errno')}")
-    out = []
-    for f in j["list"]:
-        if str(f.get("isdir")) == "1" or not f.get("dlink"):
+    return j["list"]
+
+
+# ---------- asli dlink ----------
+async def _dlink(c, surl, cookie, host, token, logid, shareid, uk, fs_id):
+    p = _base(token, logid)
+    p.update({
+        "shareid": str(shareid), "uk": str(uk), "primaryid": str(shareid),
+        "product": "share", "nozip": "0", "type": "dlink",
+        "fid_list": json.dumps([int(fs_id)]),
+    })
+    ref = f"{host}/sharing/link?surl={surl}"
+    last = ""
+    for path in ("/share/download", "/api/sharedownload"):
+        try:
+            r = await c.get(f"{host}{path}", params=p,
+                            headers=_headers(cookie, host, ref))
+            j = _json(r, path)
+        except Exception as e:
+            last = str(e)
             continue
-        thumbs = f.get("thumbs") or {}
-        out.append({
-            "name": f.get("server_filename", "file"),
-            "size": int(f.get("size", 0) or 0),
-            "download_url": f["dlink"],
-            "thumb": thumbs.get("url3") or thumbs.get("url2"),
-        })
-    if not out:
-        raise Exception("share/list: dlink khali")
-    return out
+        if j.get("errno") != 0:
+            last = f"{path} errno={j.get('errno')}"
+            continue
+        dl = j.get("dlink")
+        if not dl and j.get("list"):
+            dl = (j["list"][0] or {}).get("dlink")
+        if dl:
+            return dl
+        last = f"{path}: dlink khali"
+    raise Exception(last or "dlink nahi mila")
+
+
+def _item(f, dlink=""):
+    thumbs = f.get("thumbs") or {}
+    return {
+        "name": f.get("server_filename") or f.get("filename") or "file",
+        "size": int(f.get("size", 0) or 0),
+        "download_url": dlink,
+        "thumb": thumbs.get("url3") or thumbs.get("url2"),
+    }
 
 
 async def _host_try(c, surl, cookie, host):
-    """Ek host par pura 3-step flow."""
-    # share page kholo (cookies warm up)
-    try:
-        await c.get(f"{host}/sharing/link?surl={surl}",
-                    headers=_headers(cookie, host))
-    except Exception:
-        pass
+    token, logid = await _tokens(c, surl, cookie, host)
 
-    info = await _info(c, surl, cookie, host)
-    sign, ts = await _sign(c, surl, cookie, host)
+    shareid, uk, meta_list = await _meta(c, surl, cookie, host, token, logid)
+
+    # files: pehle share/list, na chale to shorturlinfo wali list
+    try:
+        raw = await _list(c, surl, cookie, host, token, logid)
+    except Exception as e:
+        _log(f"{host} list: {e}")
+        raw = meta_list
+
+    files = [f for f in raw if str(f.get("isdir")) != "1"]
+    if not files:
+        raise Exception("koi file nahi (folder/private link)")
 
     out = []
-    for f in info["files"]:
-        thumbs = f.get("thumbs") or {}
-        item = {
-            "name": f.get("server_filename", "file"),
-            "size": int(f.get("size", 0) or 0),
-            "download_url": "",
-            "thumb": thumbs.get("url3") or thumbs.get("url2"),
-        }
-        try:
-            item["download_url"] = await _dlink(
-                c, cookie, host, sign, ts,
-                info["shareid"], info["uk"], f.get("fs_id"), surl,
-            )
-        except Exception as e:
-            DEBUG.append(f"{host} dlink({item['name'][:20]}): {e}")
-        out.append(item)
+    for f in files:
+        dl = f.get("dlink") or ""
+        if not dl:
+            try:
+                dl = await _dlink(c, surl, cookie, host, token, logid,
+                                  shareid, uk, f.get("fs_id"))
+            except Exception as e:
+                _log(f"{host} dlink({str(f.get('server_filename'))[:18]}): {e}")
+        out.append(_item(f, dl))
 
     good = [f for f in out if str(f["download_url"]).startswith("http")]
     if not good:
@@ -227,16 +231,10 @@ async def get_files(url, cookie):
             raise Exception("Link se file ID (surl) nahi mili.")
 
         for host in API_HOSTS:
-            # Main: 3-step sign flow
             try:
                 return await _host_try(c, surl, cookie, host)
             except Exception as e:
-                DEBUG.append(f"{host} signflow: {e}")
-            # Backup: jsToken + share/list
-            try:
-                return await _share_list(c, surl, cookie, host)
-            except Exception as e:
-                DEBUG.append(f"{host} sharelist: {e}")
+                _log(f"{host}: {e}")
 
         print("TeraBox debug:\n" + "\n".join(DEBUG), flush=True)
         raise Exception("Download link nahi mila. Logs me TeraBox debug dekho.")
@@ -251,12 +249,13 @@ async def download(url, cookie, path, progress=None):
         "Cookie": cookie,
         "Referer": "https://www.terabox.com/",
         "Accept": "*/*",
+        "Connection": "keep-alive",
     }
     async with httpx.AsyncClient(follow_redirects=True, timeout=None,
                                  headers=headers) as c:
         async with c.stream("GET", url) as r:
             if r.status_code == 403:
-                raise Exception("403: dlink block ho gaya (IP ya expired link)")
+                raise Exception("403: TeraBox ne download block kiya (server IP)")
             r.raise_for_status()
             total = int(r.headers.get("content-length", 0))
             done = 0
