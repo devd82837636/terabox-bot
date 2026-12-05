@@ -12,13 +12,16 @@ UA = (
     "Chrome/124.0 Safari/537.36"
 )
 
-# Render Environment me override kar sakte ho.
+# --- WDZONE API (Primary Extractor) ---
+WDZONE = "https://wdzone-terabox-api.vercel.app/api?url={url}"
+PROXY = os.getenv("DOWNLOAD_PROXY", "").strip()
+
+# --- HEXA API (Backup Extractor) ---
 HEXA_ENDPOINT = os.getenv(
     "HEXA_ENDPOINT",
     "https://hexastore.apps.mistral.run/v1/extract",
 ).strip()
 
-# Public free key. Shared key kabhi rate-limit ho to apni key Render me daalna.
 HEXA_API_KEY = os.getenv(
     "HEXA_API_KEY",
     "hx_free_tipAizb22YVWHJ1G0b-J-_kw-82El9eb",
@@ -27,84 +30,31 @@ HEXA_API_KEY = os.getenv(
 
 # Known TeraBox aur mirror domains.
 TERABOX_HOSTS = (
-    "terabox.com",
-    "teraboxapp.com",
-    "terabox.app",
-    "terabox.club",
-    "terabox.fun",
-    "terabox.link",
-    "terabox.click",
-    "terabox.tech",
-    "terabox1.com",
-    "iterabox.com",
-    "freeterabox.com",
-    "teraboxfree.com",
-    "teraboxlite.com",
-    "1024terabox.com",
-    "1024-terabox.com",
-    "1024tera.com",
-    "1024tera.co",
-    "tera1024box.com",
-    "terafileshare.com",
-    "teraboxshare.com",
-    "teraboxsharefile.com",
-    "terashareus.com",
-    "terashare.me",
-    "terasharelink.com",
-    "terasharefile.com",
-    "teraboxlink.com",
-    "teraboxurl.com",
-    "teraboxfile.com",
-    "teraboxshort.com",
-    "teraboxshortlink.com",
-    "urlshortterabox.com",
-    "teraboxdownloader.online",
-    "terafile.co",
-    "4funbox.com",
-    "4funbox.co",
-    "4funbox.in",
-    "fancybox.in",
-    "mirrobox.com",
-    "momerybox.com",
-    "nephobox.com",
-    "tibibox.com",
-    "gibibox.com",
-    "goaibox.com",
-    "joybox.cc",
-    "pebibox.com",
-    "bestclouddrive.com",
-    "dubox.com",
-    "dubox.cc",
-    "gcloud.live",
-    "xtrabox.com",
-    "boxlink.me",
+    "terabox.com", "teraboxapp.com", "terabox.app", "terabox.club",
+    "terabox.fun", "terabox.link", "terabox.click", "terabox.tech",
+    "terabox1.com", "iterabox.com", "freeterabox.com", "teraboxfree.com",
+    "teraboxlite.com", "1024terabox.com", "1024-terabox.com", "1024tera.com",
+    "1024tera.co", "tera1024box.com", "terafileshare.com", "teraboxshare.com",
+    "teraboxsharefile.com", "terashareus.com", "terashare.me",
+    "terasharelink.com", "terasharefile.com", "teraboxlink.com",
+    "teraboxurl.com", "teraboxfile.com", "teraboxshort.com",
+    "teraboxshortlink.com", "urlshortterabox.com", "teraboxdownloader.online",
+    "terafile.co", "4funbox.com", "4funbox.co", "4funbox.in", "fancybox.in",
+    "mirrobox.com", "momerybox.com", "nephobox.com", "tibibox.com",
+    "gibibox.com", "goaibox.com", "joybox.cc", "pebibox.com",
+    "bestclouddrive.com", "dubox.com", "dubox.cc", "gcloud.live",
+    "xtrabox.com", "boxlink.me",
 )
 
-# Naye/unknown mirror domains ko pakadne ke liye.
 BRAND_HINTS = (
-    "tera",
-    "4funbox",
-    "mirrobox",
-    "nephobox",
-    "momerybox",
-    "tibibox",
-    "dubox",
-    "gibibox",
-    "goaibox",
-    "joybox",
-    "pebibox",
-    "fancybox",
+    "tera", "4funbox", "mirrobox", "nephobox", "momerybox", "tibibox",
+    "dubox", "gibibox", "goaibox", "joybox", "pebibox", "fancybox",
     "bestclouddrive",
 )
 
 SHARE_PATHS = (
-    "/s/",
-    "/wap/share/",
-    "/sharing/",
-    "/web/share/",
-    "/share/link",
-    "/share/init",
-    "/yun/",
+    "/s/", "/wap/share/", "/sharing/", "/web/share/", "/share/link",
+    "/share/init", "/yun/",
 )
 
 URL_RE = re.compile(
@@ -145,13 +95,6 @@ def _looks_like_terabox(host, parsed):
 
 
 def _normalize_url(url):
-    """
-    Query-style TeraBox link ko /s/1... format me badalta hai.
-
-    Example:
-    /sharing/link?surl=ABC
-    -> /s/1ABC
-    """
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
@@ -175,9 +118,6 @@ def _normalize_url(url):
 
 
 def find_link(text):
-    """
-    Message se pehla valid TeraBox/mirror link nikalta hai.
-    """
     for match in URL_RE.finditer(text or ""):
         url = match.group(0).rstrip(").,;:!]>")
 
@@ -198,20 +138,14 @@ def find_link(text):
 
 
 def _surl(url):
-    """
-    Cache key ke liye share ID nikalta hai.
-    """
     if not url:
         return None
-
     try:
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
-
         surl = (query.get("surl") or [""])[0]
         if surl:
             return surl[1:] if surl.startswith("1") else surl
-
     except Exception:
         pass
 
@@ -228,14 +162,10 @@ def _surl(url):
 
 
 def _size_to_bytes(value):
-    """
-    320146088, "320146088", "305.3 MB" sabko bytes me badalta hai.
-    """
     if isinstance(value, (int, float)):
         return int(value)
 
     text = str(value or "").strip()
-
     if not text:
         return 0
 
@@ -257,15 +187,9 @@ def _size_to_bytes(value):
     unit = match.group(2).upper()
 
     multipliers = {
-        "B": 1,
-        "KB": 1024,
-        "KIB": 1024,
-        "MB": 1024 ** 2,
-        "MIB": 1024 ** 2,
-        "GB": 1024 ** 3,
-        "GIB": 1024 ** 3,
-        "TB": 1024 ** 4,
-        "TIB": 1024 ** 4,
+        "B": 1, "KB": 1024, "KIB": 1024, "MB": 1024 ** 2,
+        "MIB": 1024 ** 2, "GB": 1024 ** 3, "GIB": 1024 ** 3,
+        "TB": 1024 ** 4, "TIB": 1024 ** 4,
     }
 
     return int(number * multipliers.get(unit, 1))
@@ -291,10 +215,36 @@ def _thumbnail(item):
     return None
 
 
+# ============ Parser for WDZONE ============
+def _parse_wdzone(j):
+    info = next((v for k, v in j.items() if "extracted" in str(k).lower()), None)
+    if isinstance(info, dict):
+        info = [info]
+    out = []
+    for f in info or []:
+        if not isinstance(f, dict):
+            continue
+        low = {str(k).lower(): v for k, v in f.items()}
+
+        def pick(word):
+            for k, v in low.items():
+                if word in k and v:
+                    return v
+
+        url = pick("direct download link") or pick("download")
+        if not (isinstance(url, str) and url.startswith("http")):
+            continue
+        out.append({
+            "name": str(pick("title") or "terabox_file"),
+            "size": _size_to_bytes(pick("size") or 0),
+            "download_url": url,
+            "thumb": None,
+        })
+    return out
+
+
+# ============ Parser for HEXA (Backup) ============
 def _parse_files(data):
-    """
-    Extractor response ko bot ke required format me convert karta hai.
-    """
     items = (
         data.get("files")
         or data.get("list")
@@ -353,33 +303,33 @@ def _parse_files(data):
     return output
 
 
+# ============ WDZONE API CALL ============
+async def _wdzone(client, link):
+    api = WDZONE.format(url=link)
+    tries = [("direct", api)]
+    if PROXY:
+        tries.append(("proxy", PROXY.rstrip("/") + "/?url=" + quote(api, safe="")))
+    for label, a in tries:
+        try:
+            r = await client.get(a, headers={"User-Agent": UA})
+            print(f"wdzone {label} {r.status_code}: {r.text[:150]}", flush=True)
+            files = _parse_wdzone(r.json())
+            if files:
+                return files
+        except Exception as e:
+            print(f"wdzone {label} error: {e}", flush=True)
+    return []
+
+
+# ============ MAIN GET_FILES FUNCTION ============
 async def get_files(url, cookie=""):
     """
-    TeraBox link se direct download URL leta hai.
-
-    cookie parameter compatibility ke liye rakha hai.
-    Current extractor ko ndus cookie ki zarurat nahi.
+    Pehle WDZONE se try karega. Fail hone par HEXA API use karega.
     """
     normalized = find_link(url) or _normalize_url(url)
 
     if not normalized:
         raise Exception("Valid TeraBox link nahi mila.")
-
-    if not HEXA_API_KEY:
-        raise Exception(
-            "HEXA_API_KEY missing hai. Render Environment me key add karo."
-        )
-
-    headers = {
-        "X-API-Key": HEXA_API_KEY,
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "User-Agent": UA,
-    }
-
-    payload = {
-        "url": normalized,
-    }
 
     timeout = httpx.Timeout(
         connect=30.0,
@@ -388,12 +338,37 @@ async def get_files(url, cookie=""):
         pool=30.0,
     )
 
-    last_error = "Unknown extractor error"
-
     async with httpx.AsyncClient(
         follow_redirects=True,
         timeout=timeout,
     ) as client:
+        
+        # --- 1. TRY WDZONE FIRST ---
+        surl = _surl(normalized)
+        cands = ([f"https://terasharelink.com/s/1{surl}",
+                  f"https://www.1024tera.com/s/1{surl}"] if surl else [normalized])
+        
+        for link in cands:
+            files = await _wdzone(client, link)
+            if files:
+                print(f"✅ wdzone resolved {len(files)} file(s)", flush=True)
+                return files
+
+        print("⚠️ wdzone fail ho gaya, ab Hexa API try kar rahe hain...", flush=True)
+
+        # --- 2. TRY HEXA AS BACKUP ---
+        if not HEXA_API_KEY:
+            raise Exception("HEXA_API_KEY missing hai. Render Environment me key add karo.")
+
+        headers = {
+            "X-API-Key": HEXA_API_KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": UA,
+        }
+
+        payload = {"url": normalized}
+        last_error = "Unknown extractor error"
 
         for attempt in range(3):
             try:
@@ -404,34 +379,20 @@ async def get_files(url, cookie=""):
                 )
 
                 if response.status_code == 401:
-                    raise Exception(
-                        "Extractor API key invalid hai. Nayi HEXA_API_KEY chahiye."
-                    )
-
+                    raise Exception("Extractor API key invalid hai. Nayi HEXA_API_KEY chahiye.")
                 if response.status_code == 403:
-                    raise Exception(
-                        "Extractor API access denied. Nayi API key try karo."
-                    )
-
+                    raise Exception("Extractor API access denied. Nayi API key try karo.")
                 if response.status_code == 429:
-                    raise Exception(
-                        "Free extractor API rate limit khatam. "
-                        "Thodi der baad try karo ya apni key use karo."
-                    )
-
+                    raise Exception("Free extractor API rate limit khatam. Thodi der baad try karo.")
                 if response.status_code >= 400:
                     body = response.text[:200].replace("\n", " ")
-                    raise Exception(
-                        f"Extractor HTTP {response.status_code}: {body}"
-                    )
+                    raise Exception(f"Extractor HTTP {response.status_code}: {body}")
 
                 try:
                     data = response.json()
                 except Exception:
                     body = response.text[:200].replace("\n", " ")
-                    raise Exception(
-                        f"Extractor ne JSON nahi diya: {body}"
-                    )
+                    raise Exception(f"Extractor ne JSON nahi diya: {body}")
 
                 if not isinstance(data, dict):
                     raise Exception("Extractor response invalid hai.")
@@ -447,25 +408,14 @@ async def get_files(url, cookie=""):
                 files = _parse_files(data)
 
                 if not files:
-                    raise Exception(
-                        "Extractor ne file metadata diya, "
-                        "lekin download_link nahi diya."
-                    )
+                    raise Exception("Extractor ne file metadata diya, lekin download_link nahi diya.")
 
-                print(
-                    f"✅ Extractor resolved {len(files)} file(s)",
-                    flush=True,
-                )
-
+                print(f"✅ Hexa resolved {len(files)} file(s)", flush=True)
                 return files
 
             except Exception as error:
                 last_error = str(error)
-                print(
-                    f"Extractor attempt {attempt + 1}/3 failed: {last_error}",
-                    flush=True,
-                )
-
+                print(f"Hexa attempt {attempt + 1}/3 failed: {last_error}", flush=True)
                 if attempt < 2:
                     await asyncio.sleep(attempt + 1)
 
@@ -479,12 +429,6 @@ async def download(
     progress=None,
     proxy="",
 ):
-    """
-    Cloudflare Worker ke through file download karta hai.
-
-    Proxy fail ho to direct URL ek baar backup me try hota hai.
-    File pehle .part me save hoti hai; complete hone par rename hoti hai.
-    """
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise Exception("Download URL invalid ya khali hai.")
 
@@ -494,20 +438,10 @@ async def download(
 
     if proxy:
         targets.append(
-            (
-                "Cloudflare proxy",
-                f"{proxy}/?url={quote(url, safe='')}",
-                False,
-            )
+            ("Cloudflare proxy", f"{proxy}/?url={quote(url, safe='')}", False)
         )
 
-    targets.append(
-        (
-            "Direct TeraBox",
-            url,
-            True,
-        )
-    )
+    targets.append(("Direct TeraBox", url, True))
 
     temp_path = path + ".part"
     errors = []
@@ -525,7 +459,6 @@ async def download(
             "Connection": "keep-alive",
         }
 
-        # Direct fallback me original headers bhejo.
         if send_cookie:
             headers["Referer"] = "https://www.terabox.com/"
             if cookie:
@@ -548,26 +481,18 @@ async def download(
                 async with client.stream("GET", fetch_url) as response:
                     if response.status_code in (401, 403):
                         raise Exception(f"HTTP {response.status_code}")
-
                     if response.status_code == 404:
                         raise Exception("HTTP 404: download link expire ho gaya")
-
                     if response.status_code >= 400:
                         raise Exception(f"HTTP {response.status_code}")
 
-                    total = int(
-                        response.headers.get("content-length", "0") or 0
-                    )
-
+                    total = int(response.headers.get("content-length", "0") or 0)
                     downloaded = 0
 
                     with open(temp_path, "wb") as file:
-                        async for chunk in response.aiter_bytes(
-                            chunk_size=512 * 1024
-                        ):
+                        async for chunk in response.aiter_bytes(chunk_size=512 * 1024):
                             if not chunk:
                                 continue
-
                             file.write(chunk)
                             downloaded += len(chunk)
 
@@ -584,11 +509,7 @@ async def download(
 
             os.replace(temp_path, path)
 
-            print(
-                f"✅ Downloaded through {label}: {downloaded_size} bytes",
-                flush=True,
-            )
-
+            print(f"✅ Downloaded through {label}: {downloaded_size} bytes", flush=True)
             return path
 
         except asyncio.CancelledError:
@@ -601,10 +522,7 @@ async def download(
 
         except Exception as error:
             errors.append(f"{label}: {error}")
-            print(
-                f"Download attempt failed via {label}: {error}",
-                flush=True,
-            )
+            print(f"Download attempt failed via {label}: {error}", flush=True)
 
     if os.path.exists(temp_path):
         try:
@@ -612,6 +530,4 @@ async def download(
         except Exception:
             pass
 
-    raise Exception(
-        "Download fail hua. " + " | ".join(errors)
-    )
+    raise Exception("Download fail hua. " + " | ".join(errors))
