@@ -32,4 +32,5 @@ PORT = int(os.getenv("PORT", "10000"))
 
 # 1.95 GB safety cap (Telegram bot limit 2GB)
 MAX_SIZE = 1950 * 1024 * 1024
+DOWNLOAD_PROXY = os.getenv("DOWNLOAD_PROXY", "")
 DOWNLOAD_DIR = "downloads"
