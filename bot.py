@@ -21,6 +21,7 @@ app = Client(
     api_hash=config.API_HASH,
     bot_token=config.BOT_TOKEN,
     in_memory=True,
+    skip_updates=True   # <--- YEH NAYI LINE ADD KAREIN
 )
 
 MENU = ReplyKeyboardMarkup(
@@ -141,6 +142,7 @@ async def fsub_guard(message):
 # ============ user commands ============
 @app.on_message(filters.command("start") & filters.private)
 async def start_cmd(_, m):
+    print(f"🔥 /start received from {m.from_user.id}", flush=True) # <--- YEH ADD KAREIN
     await db.add_user(m.from_user.id)
     await m.reply(
         f"👋 नमस्ते {m.from_user.first_name}!\n\n"
