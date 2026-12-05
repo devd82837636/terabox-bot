@@ -639,17 +639,8 @@ async def main():
     await app.stop()
 
 
-# ============ SAFE SHUTDOWN FIX ============
+# ============ RUN ============
+# IMPORTANT: new_event_loop() mat banao. Pyrogram Client import par hi apna
+# loop pakad leta hai, app.run() usi loop par chalata hai.
 if __name__ == "__main__":
-    import sys
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        loop.run_until_complete(main())
-    except KeyboardInterrupt:
-        pass
-    except Exception as e:
-        print(f"Shutdown error: {e}", flush=True)
-    finally:
-        loop.close()
-        sys.exit(0)
+    app.run(main())
