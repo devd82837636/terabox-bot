@@ -485,11 +485,21 @@ async def upload(m, path, fname, status):
             supports_streaming=True, progress=prog,
         )
         return "video", sent.video.file_id
+        
     if low.endswith(PHOTO_EXT):
-        sent = await m.reply_photo(
-            path, caption=cap, parse_mode=ParseMode.DISABLED, progress=prog,
-        )
-        return "photo", sent.photo.file_id
+        try:
+            sent = await m.reply_photo(
+                path, caption=cap, parse_mode=ParseMode.DISABLED, progress=prog,
+            )
+            return "photo", sent.photo.file_id
+        except Exception as e:
+            print(f"Photo fail hua, Document me bhej rahe hain: {e}", flush=True)
+            # NAYA: Agar photo fail ho jaye toh document ke roop me bhej do
+            sent = await m.reply_document(
+                path, caption=cap, parse_mode=ParseMode.DISABLED,
+            )
+            return "doc", sent.document.file_id
+
     sent = await m.reply_document(
         path, caption=cap, parse_mode=ParseMode.DISABLED, progress=prog,
     )
