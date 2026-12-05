@@ -34,6 +34,10 @@ PLANS_BTN = InlineKeyboardMarkup(
     [[InlineKeyboardButton("✨ Check Plans ✨", callback_data="plans")]]
 )
 
+# Jinhone "Buy Premium" dabaya hai, sirf unke screenshot owner ko jayenge
+waiting_payment = set()
+active_tasks = {}   # user_id -> asyncio.Task
+
 
 def human(n):
     n = float(n)
@@ -47,6 +51,10 @@ def human(n):
 def safe_name(name):
     name = re.sub(r"[\\/:*?\"<>|]", "_", name)
     return name[:150] or "file"
+
+
+def fmt_date(ts):
+    return time.strftime("%d %b %Y", time.localtime(ts))
 
 
 # ============ Force Subscribe ============
@@ -90,7 +98,7 @@ async def fsub_guard(message):
     return False
 
 
-# ============ Commands ============
+# ============ User commands ============
 @app.on_message(filters.command("start") & filters.private)
 async def start_cmd(_, m):
     await db.add_user(m.from_user.id)
@@ -137,18 +145,20 @@ async def send_plan(user_id, m):
     u = await db.get_user(user_id)
     prem = await db.is_premium(user_id)
     rem = await db.remaining(user_id, config.FREE_LIMIT)
-    rem_txt = f"{config.FREE_LIMIT}/~ (Unlimited ✨)" if rem is None else f"{rem}/{config.FREE_LIMIT}"
+    rem_txt = "Unlimited ✨" if rem is None else f"{rem}/{config.FREE_LIMIT}"
+
+    expiry = ""
+    if prem and u:
+        expiry = f"\n📅 Valid till: {fmt_date(u.get('premium_until', 0))}"
+
     await m.reply(
         "🧑‍💻 **My Plan**\n\n"
-        f"Premium Member: {'✅' if prem else '❌'}\n"
+        f"🆔 Your ID: `{user_id}`\n"
+        f"Premium Member: {'✅' if prem else '❌'}{expiry}\n"
         f"Free limit: Remaining {rem_txt} downloads\n"
         f"Total files downloaded: {u.get('total_dl', 0) if u else 0}",
         reply_markup=PLANS_BTN,
     )
-
-
-# ============ Cancel ============
-active_tasks = {}   # user_id -> asyncio.Task
 
 
 @app.on_message(filters.command("cancel") & filters.private)
@@ -199,16 +209,122 @@ async def cb_fsub(_, q):
 async def cb_plans(_, q):
     await q.message.reply(
         "✨ **Premium Plans**\n\n"
-        "• 1 महीना - ₹49\n"
-        "• 3 महीने - ₹99\n"
-        "• 1 साल - ₹299\n\n"
-        "Unlimited downloads, कोई लिमिट नहीं।\n"
-        f"खरीदने के लिए: @{config.SUPPORT_USERNAME}"
+        f"• 1 महीना - ₹{config.PRICE_1M}\n"
+        f"• 3 महीने - ₹{config.PRICE_3M}\n"
+        f"• 1 साल - ₹{config.PRICE_1Y}\n\n"
+        "✅ Unlimited downloads\n"
+        "✅ कोई डेली लिमिट नहीं",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("💳 Buy Premium", callback_data="buy_premium")],
+            [InlineKeyboardButton("☎️ Support", url=f"https://t.me/{config.SUPPORT_USERNAME}")],
+        ]),
     )
     await q.answer()
 
 
-# ============ Admin ============
+@app.on_callback_query(filters.regex("^buy_premium$"))
+async def cb_buy(_, q):
+    waiting_payment.add(q.from_user.id)
+    await q.message.reply(
+        "💳 **Payment कैसे करें**\n\n"
+        f"UPI ID: `{config.UPI_ID}`\n\n"
+        f"• 1 महीना - ₹{config.PRICE_1M}\n"
+        f"• 3 महीने - ₹{config.PRICE_3M}\n"
+        f"• 1 साल - ₹{config.PRICE_1Y}\n\n"
+        "1️⃣ ऊपर दिए UPI पर पैसे भेजें\n"
+        "2️⃣ Payment का **screenshot इसी चैट में भेजें**\n"
+        "3️⃣ Verify होते ही आपका Premium चालू हो जाएगा ✅"
+    )
+    await q.answer()
+
+
+# ============ Payment screenshot -> Owner ============
+@app.on_message(filters.photo & filters.private)
+async def payment_proof(_, m):
+    uid = m.from_user.id
+    if uid == config.OWNER_ID:
+        return
+    if uid not in waiting_payment:
+        await m.reply("Premium लेने के लिए पहले /plan → Check Plans → Buy Premium दबाएँ।")
+        return
+
+    await db.add_user(uid)
+    waiting_payment.discard(uid)
+    await m.reply("✅ Screenshot मिल गया! Admin verify कर रहे हैं, थोड़ा इंतज़ार करें 🙏")
+
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ 1 Month", callback_data=f"ap_{uid}_30"),
+         InlineKeyboardButton("✅ 3 Months", callback_data=f"ap_{uid}_90")],
+        [InlineKeyboardButton("✅ 1 Year", callback_data=f"ap_{uid}_365")],
+        [InlineKeyboardButton("❌ Reject", callback_data=f"rj_{uid}")],
+    ])
+    try:
+        await m.copy(
+            config.OWNER_ID,
+            caption=(
+                "💰 **Payment Proof**\n\n"
+                f"👤 User: {m.from_user.mention}\n"
+                f"🆔 ID: `{uid}`\n"
+                f"📛 Username: @{m.from_user.username or 'none'}"
+            ),
+            reply_markup=kb,
+        )
+    except Exception as e:
+        print(f"Owner ko proof nahi gaya: {e}")
+
+
+@app.on_callback_query(filters.regex(r"^ap_(\d+)_(\d+)$"))
+async def cb_approve(_, q):
+    if q.from_user.id != config.OWNER_ID:
+        return await q.answer("सिर्फ owner के लिए।", show_alert=True)
+
+    uid = int(q.matches[0].group(1))
+    days = int(q.matches[0].group(2))
+    until = await db.set_premium(uid, days)
+
+    try:
+        await app.send_message(
+            uid,
+            "🎉 **Premium Activated!**\n\n"
+            f"⏳ Validity: {days} दिन\n"
+            f"📅 Valid till: {fmt_date(until)}\n"
+            "♾ अब unlimited downloads कर सकते हैं। धन्यवाद ❤️"
+        )
+    except Exception:
+        pass
+
+    try:
+        await q.edit_message_caption(
+            (q.message.caption or "") + f"\n\n✅ APPROVED: {days} days (till {fmt_date(until)})"
+        )
+    except Exception:
+        pass
+    await q.answer("Premium de diya ✅")
+
+
+@app.on_callback_query(filters.regex(r"^rj_(\d+)$"))
+async def cb_reject(_, q):
+    if q.from_user.id != config.OWNER_ID:
+        return await q.answer("सिर्फ owner के लिए।", show_alert=True)
+
+    uid = int(q.matches[0].group(1))
+    try:
+        await app.send_message(
+            uid,
+            "❌ आपका payment verify नहीं हो पाया।\n"
+            f"कृपया @{config.SUPPORT_USERNAME} से संपर्क करें।"
+        )
+    except Exception:
+        pass
+
+    try:
+        await q.edit_message_caption((q.message.caption or "") + "\n\n❌ REJECTED")
+    except Exception:
+        pass
+    await q.answer("Reject kar diya")
+
+
+# ============ Admin commands ============
 @app.on_message(filters.command("stats") & filters.user(config.OWNER_ID))
 async def stats_cmd(_, m):
     total, prem, dls = await db.stats()
@@ -219,24 +335,41 @@ async def stats_cmd(_, m):
 async def addprem_cmd(_, m):
     try:
         _, uid, days = m.text.split()
-        await db.set_premium(int(uid), int(days))
-        await m.reply(f"✅ {uid} को {days} दिन का premium मिला।")
-        try:
-            await app.send_message(int(uid), f"🎉 आपको {days} दिन का Premium मिल गया!")
-        except Exception:
-            pass
+        uid, days = int(uid), int(days)
     except Exception:
-        await m.reply("Usage: /addpremium <user_id> <days>")
+        return await m.reply("Usage: /addpremium <user_id> <days>\nExample: /addpremium 123456789 30")
+
+    await db.add_user(uid)
+    until = await db.set_premium(uid, days)
+    await m.reply(f"✅ `{uid}` को {days} दिन का premium मिला (till {fmt_date(until)}).")
+    try:
+        await app.send_message(
+            uid, f"🎉 आपको {days} दिन का Premium मिल गया!\n📅 Valid till: {fmt_date(until)}"
+        )
+    except Exception:
+        pass
 
 
 @app.on_message(filters.command("removepremium") & filters.user(config.OWNER_ID))
 async def remprem_cmd(_, m):
     try:
         _, uid = m.text.split()
-        await db.remove_premium(int(uid))
-        await m.reply(f"✅ {uid} का premium हटा दिया।")
+        uid = int(uid)
     except Exception:
-        await m.reply("Usage: /removepremium <user_id>")
+        return await m.reply("Usage: /removepremium <user_id>")
+    await db.remove_premium(uid)
+    await m.reply(f"✅ `{uid}` का premium हटा दिया।")
+
+
+@app.on_message(filters.command("premiumlist") & filters.user(config.OWNER_ID))
+async def premlist_cmd(_, m):
+    rows = await db.premium_users()
+    if not rows:
+        return await m.reply("कोई premium user नहीं है।")
+    txt = f"💎 **Premium Users ({len(rows)})**\n\n"
+    for uid, until in rows:
+        txt += f"• `{uid}` till {fmt_date(until)}\n"
+    await m.reply(txt[:4000])
 
 
 @app.on_message(filters.command("broadcast") & filters.user(config.OWNER_ID) & filters.reply)
@@ -280,8 +413,7 @@ async def handle_link(_, m):
         await m.reply("⏳ पहले वाला डाउनलोड चल रहा है। रोकने के लिए /cancel भेजें।")
         return
 
-    task = asyncio.create_task(process(m, link))
-    active_tasks[uid] = task
+    active_tasks[uid] = asyncio.create_task(process(m, link))
 
 
 async def process(m, link):
@@ -290,7 +422,7 @@ async def process(m, link):
     path = None
 
     try:
-        # Cache
+        # Cache: same link pehle aaya ho to turant bhejo
         cached = await db.get_cache(link)
         if cached:
             try:
@@ -304,14 +436,15 @@ async def process(m, link):
                 await status.delete()
                 return
             except Exception:
-                pass  # cache invalid, fresh download
+                pass  # cache kharab, fresh download
 
         files = await terabox.get_files(link, config.TERABOX_COOKIE)
         os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+        sent_any = False
 
         for f in files:
             if f["size"] > config.MAX_SIZE:
-                await m.reply(f"⚠️ `{f['name']}` 2GB से बड़ी है, स्किप की गई।")
+                await m.reply(f"⚠️ {f['name']} 2GB से बड़ी है, स्किप की गई।")
                 continue
 
             fname = safe_name(f["name"])
@@ -332,17 +465,15 @@ async def process(m, link):
                     except Exception:
                         pass
 
-            await terabox.download(f["download_url"], config.TERABOX_COOKIE, path, prog)
-
             async def up_prog(done, total):
                 await prog(done, total, "📤 Uploading")
 
-            await status.edit(f"📤 Telegram पर भेज रहा हूँ\n📁 {fname}")
+            await terabox.download(f["download_url"], config.TERABOX_COOKIE, path, prog)
+
             low = fname.lower()
             if low.endswith((".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v")):
                 sent = await m.reply_video(
-                    path, caption=f"✅ {fname}", supports_streaming=True,
-                    progress=up_prog,
+                    path, caption=f"✅ {fname}", supports_streaming=True, progress=up_prog
                 )
                 ftype, fid = "video", sent.video.file_id
             elif low.endswith((".jpg", ".jpeg", ".png", ".webp")):
@@ -352,13 +483,17 @@ async def process(m, link):
                 sent = await m.reply_document(path, caption=f"✅ {fname}", progress=up_prog)
                 ftype, fid = "doc", sent.document.file_id
 
-            await db.set_cache(link, fid, ftype)
-            await db.consume(uid)
+            if len(files) == 1:
+                await db.set_cache(link, fid, ftype)
+            sent_any = True
 
             if os.path.exists(path):
                 os.remove(path)
             path = None
 
+        # Ek link = ek download count
+        if sent_any:
+            await db.consume(uid)
         await status.delete()
 
     except asyncio.CancelledError:
