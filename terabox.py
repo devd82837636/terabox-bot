@@ -302,6 +302,58 @@ def _parse_files(data):
     return output
 
 
+# ============ COOKIE HELPER ============
+def _clean_cookie(cookie):
+    """'ndus=...' ya sirf value, dono chalega. 'lang=en; ndus=...;' format banata hai."""
+    c = (cookie or "").strip().strip('"').strip("'").strip()
+    if not c:
+        return ""
+    if "ndus" not in c.lower():
+        c = "ndus=" + c.lstrip("=")
+    if "lang=" not in c.lower():
+        c = "lang=en; " + c
+    return c.rstrip(";") + ";"
+
+
+# ============ TERABOXDL (cookie wala extractor) ============
+def _tdl_sync(link, cookie):
+    from TeraboxDL import TeraboxDL  # pip: terabox-downloader
+    return TeraboxDL(cookie).get_file_info(link)
+
+
+async def _teraboxdl(link, cookie):
+    """(files, reason). Tumhari ndus cookie se link nikalta hai."""
+    if not cookie:
+        return [], "TERABOX_COOKIE khali hai"
+    try:
+        info = await asyncio.to_thread(_tdl_sync, link, cookie)
+    except ImportError:
+        return [], "terabox-downloader install nahi hai (requirements.txt)"
+    except Exception as e:
+        return [], f"error: {str(e)[:80]}"
+
+    items = info if isinstance(info, list) else [info]
+    out = []
+    first_err = ""
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if it.get("error"):
+            first_err = first_err or str(it["error"])[:80]
+            continue
+        url = it.get("download_link")
+        if isinstance(url, str) and url.startswith("http"):
+            out.append({
+                "name": str(it.get("file_name") or "terabox_file"),
+                "size": int(it.get("sizebytes") or 0) or _size_to_bytes(it.get("file_size")),
+                "download_url": url,
+                "thumb": it.get("thumbnail") if isinstance(it.get("thumbnail"), str) else None,
+            })
+    if out:
+        return out, ""
+    return [], first_err or "download_link nahi mila"
+
+
 # ============ WDZONE API CALL ============
 async def _wdzone(client, link):
     """(files, reason) return karta hai. reason = fail hone ki wajah."""
@@ -387,7 +439,23 @@ async def get_files(url, cookie=""):
 
     async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
 
-        # 1. WDZONE (primary)
+        # 0. TeraboxDL (tumhari cookie se) - sabse pehle
+        ck = _clean_cookie(cookie)
+        tdl_links = []
+        if surl:
+            tdl_links = [f"https://www.terabox.app/s/1{surl}",
+                         f"https://www.1024terabox.com/s/1{surl}"]
+        tdl_reason = "link se ID nahi mili"
+        for link in tdl_links:
+            files, reason = await _teraboxdl(link, ck)
+            if files:
+                print(f"✅ TeraboxDL resolved {len(files)} file(s)", flush=True)
+                return files
+            tdl_reason = reason
+            print(f"TeraboxDL fail: {reason}", flush=True)
+        problems.append("cookie-api: " + tdl_reason)
+
+        # 1. WDZONE
         wd_reasons = []
         for link in cands:
             files, reason = await _wdzone(client, link)
@@ -424,21 +492,18 @@ async def download(
 
     proxy = str(proxy or "").strip().rstrip("/")
 
-    # Cookie saaf karo: quotes hatao, aur "ndus=" na ho to laga do
-    cookie = (cookie or "").strip().strip('"').strip("'")
-    if cookie and "=" not in cookie:
-        cookie = "ndus=" + cookie
+    cookie = _clean_cookie(cookie)
 
     # (label, url, cookie bhejna hai ya nahi)
     targets = []
-    if proxy:
-        proxied = f"{proxy}/?url={quote(url, safe='')}"
-        targets.append(("proxy", proxied, False))
-        if cookie:
-            targets.append(("proxy+cookie", proxied, True))
-    targets.append(("direct", url, False))
     if cookie:
         targets.append(("direct+cookie", url, True))
+    targets.append(("direct", url, False))
+    if proxy:
+        proxied = f"{proxy}/?url={quote(url, safe='')}"
+        if cookie:
+            targets.append(("proxy+cookie", proxied, True))
+        targets.append(("proxy", proxied, False))
 
     temp_path = path + ".part"
     errors = []
