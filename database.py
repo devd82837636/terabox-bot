@@ -1,0 +1,116 @@
+import time
+from motor.motor_asyncio import AsyncIOMotorClient
+import config
+
+_client = None
+users = None
+cache = None
+
+
+async def init_db():
+    global _client, users, cache
+    _client = AsyncIOMotorClient(config.MONGO_URI)
+    db = _client[config.DB_NAME]
+    users = db["users"]
+    cache = db["cache"]
+    await users.create_index("user_id", unique=True)
+    await cache.create_index("url_key", unique=True)
+    print("✅ MongoDB connected")
+
+
+def _today():
+    return time.strftime("%Y-%m-%d")
+
+
+async def add_user(user_id):
+    await users.update_one(
+        {"user_id": user_id},
+        {"$setOnInsert": {
+            "user_id": user_id,
+            "joined_at": int(time.time()),
+            "is_premium": False,
+            "premium_until": 0,
+            "total_dl": 0,
+            "day_key": "",
+            "day_count": 0,
+        }},
+        upsert=True,
+    )
+
+
+async def get_user(user_id):
+    return await users.find_one({"user_id": user_id})
+
+
+async def is_premium(user_id):
+    u = await get_user(user_id)
+    if not u:
+        return False
+    return bool(u.get("is_premium")) and u.get("premium_until", 0) > int(time.time())
+
+
+async def remaining(user_id, free_limit):
+    """Aaj kitne free downloads bache. Premium -> None (unlimited)."""
+    if await is_premium(user_id):
+        return None
+    u = await get_user(user_id)
+    used = u.get("day_count", 0) if u and u.get("day_key") == _today() else 0
+    return max(0, free_limit - used)
+
+
+async def consume(user_id):
+    """Ek download count karo (daily + lifetime)."""
+    u = await get_user(user_id)
+    today = _today()
+    day_count = (u.get("day_count", 0) + 1) if (u and u.get("day_key") == today) else 1
+    await users.update_one(
+        {"user_id": user_id},
+        {"$inc": {"total_dl": 1}, "$set": {"day_key": today, "day_count": day_count}},
+    )
+
+
+async def set_premium(user_id, days):
+    until = int(time.time()) + days * 86400
+    await users.update_one(
+        {"user_id": user_id},
+        {"$set": {"is_premium": True, "premium_until": until}},
+        upsert=True,
+    )
+
+
+async def remove_premium(user_id):
+    await users.update_one(
+        {"user_id": user_id},
+        {"$set": {"is_premium": False, "premium_until": 0}},
+    )
+
+
+async def get_cache(url_key):
+    return await cache.find_one({"url_key": url_key})
+
+
+async def set_cache(url_key, file_id, file_type):
+    await cache.update_one(
+        {"url_key": url_key},
+        {"$set": {"file_id": file_id, "file_type": file_type}},
+        upsert=True,
+    )
+
+
+async def all_user_ids():
+    ids = []
+    async for doc in users.find({}, {"user_id": 1}):
+        ids.append(doc["user_id"])
+    return ids
+
+
+async def stats():
+    total = await users.count_documents({})
+    prem = await users.count_documents(
+        {"is_premium": True, "premium_until": {"$gt": int(time.time())}}
+    )
+    agg = await users.aggregate(
+        [{"$group": {"_id": None, "s": {"$sum": "$total_dl"}}}]
+    ).to_list(1)
+    dls = agg[0]["s"] if agg else 0
+    return total, prem, dls
