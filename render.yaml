@@ -8,6 +8,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.9"
+      - key: PYTHONUNBUFFERED
+        value: "1"
       - key: API_ID
         sync: false
       - key: API_HASH
@@ -36,3 +38,7 @@ services:
         value: "99"
       - key: PRICE_1Y
         value: "299"
+      - key: DOWNLOAD_PROXY
+        sync: false
+      - key: TZ_OFFSET_MIN
+        value: "330"
