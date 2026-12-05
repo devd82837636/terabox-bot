@@ -424,6 +424,11 @@ async def download(
 
     proxy = str(proxy or "").strip().rstrip("/")
 
+    # Cookie saaf karo: quotes hatao, aur "ndus=" na ho to laga do
+    cookie = (cookie or "").strip().strip('"').strip("'")
+    if cookie and "=" not in cookie:
+        cookie = "ndus=" + cookie
+
     # (label, url, cookie bhejna hai ya nahi)
     targets = []
     if proxy:
