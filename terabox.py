@@ -12,6 +12,9 @@ UA = (
     "Chrome/124.0 Safari/537.36"
 )
 
+# TeraBox desktop app jaisa User-Agent (kuch download servers yahi maangte hain)
+APP_UA = "terabox;1.40.0.132;PC;PC-Windows;10.0.26100;WindowsTeraBox"
+
 # --- WDZONE API (Primary Extractor) ---
 WDZONE = "https://wdzone-terabox-api.vercel.app/api?url={url}"
 PROXY = os.getenv("DOWNLOAD_PROXY", "").strip()
@@ -302,6 +305,9 @@ def _parse_files(data):
     return output
 
 
+LAST_NOTE = ""  # kis extractor se link aaya (error message me dikhega)
+
+
 # ============ COOKIE HELPER ============
 def _clean_cookie(cookie):
     """'ndus=...' ya sirf value, dono chalega. 'lang=en; ndus=...;' format banata hai."""
@@ -418,6 +424,8 @@ async def _hexa(client, link):
 
 # ============ MAIN GET_FILES FUNCTION ============
 async def get_files(url, cookie=""):
+    global LAST_NOTE
+    LAST_NOTE = ""
     normalized = find_link(url) or _normalize_url(url)
 
     if not normalized:
@@ -450,6 +458,7 @@ async def get_files(url, cookie=""):
             files, reason = await _teraboxdl(link, ck)
             if files:
                 print(f"✅ TeraboxDL resolved {len(files)} file(s)", flush=True)
+                LAST_NOTE = "via TeraboxDL"
                 return files
             tdl_reason = reason
             print(f"TeraboxDL fail: {reason}", flush=True)
@@ -461,6 +470,7 @@ async def get_files(url, cookie=""):
             files, reason = await _wdzone(client, link)
             if files:
                 print(f"✅ wdzone resolved {len(files)} file(s)", flush=True)
+                LAST_NOTE = f"via wdzone (TeraboxDL fail: {tdl_reason})"
                 return files
             wd_reasons.append(reason)
         problems.append("wdzone: " + (wd_reasons[0] if wd_reasons else "fail"))
@@ -471,6 +481,7 @@ async def get_files(url, cookie=""):
             files, reason = await _hexa(client, normalized)
             if files:
                 print(f"✅ Hexa resolved {len(files)} file(s)", flush=True)
+                LAST_NOTE = f"via Hexa (TeraboxDL fail: {tdl_reason})"
                 return files
             problems.append("hexa: " + reason)
 
@@ -494,16 +505,18 @@ async def download(
 
     cookie = _clean_cookie(cookie)
 
-    # (label, url, cookie bhejna hai ya nahi)
+    # (label, url, cookie?, user-agent)
     targets = []
     if cookie:
-        targets.append(("direct+cookie", url, True))
-    targets.append(("direct", url, False))
+        targets.append(("direct+cookie", url, True, UA))
+        targets.append(("direct+cookie+app-ua", url, True, APP_UA))
+    targets.append(("direct", url, False, UA))
+    targets.append(("direct+app-ua", url, False, APP_UA))
     if proxy:
         proxied = f"{proxy}/?url={quote(url, safe='')}"
         if cookie:
-            targets.append(("proxy+cookie", proxied, True))
-        targets.append(("proxy", proxied, False))
+            targets.append(("proxy+cookie", proxied, True, UA))
+        targets.append(("proxy", proxied, False, UA))
 
     temp_path = path + ".part"
     errors = []
@@ -515,14 +528,15 @@ async def download(
             except Exception:
                 pass
 
-    for label, fetch_url, send_cookie in targets:
+    for label, fetch_url, send_cookie, agent in targets:
         _cleanup()
 
         headers = {
-            "User-Agent": UA,
+            "User-Agent": agent,
             "Accept": "*/*",
             "Connection": "keep-alive",
             "Referer": "https://www.terabox.com/",
+            "Range": "bytes=0-",
         }
         if send_cookie and cookie:
             headers["Cookie"] = cookie
@@ -593,4 +607,4 @@ async def download(
             print(f"Download attempt failed via {label}: {error}", flush=True)
 
     _cleanup()
-    raise Exception("Download fail. " + " | ".join(errors))
+    raise Exception(f"Download fail [{LAST_NOTE}]. " + " | ".join(errors))
