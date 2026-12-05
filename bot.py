@@ -15,21 +15,20 @@ import config
 import database as db
 import terabox
 
-# Logging Setup (Taaki Render logs me sab dikhe)
+# Logging Setup (Render logs me sab kuch dikhne ke liye)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logging.getLogger("pyrogram").setLevel(logging.WARNING)
 
-# skip_updates=True (Zaroori hai taaki pending messages clear ho jayein)
+# Yahan se skip_updates=True hata diya gaya hai
 app = Client(
     "terabox_bot",
     api_id=config.API_ID,
     api_hash=config.API_HASH,
     bot_token=config.BOT_TOKEN,
-    in_memory=True,
-    skip_updates=True
+    in_memory=True
 )
 
 MENU = ReplyKeyboardMarkup(
@@ -150,7 +149,7 @@ async def fsub_guard(message):
 # ============ user commands ============
 @app.on_message(filters.command("start") & filters.private)
 async def start_cmd(_, m):
-    print(f"🔥 /start received from {m.from_user.id}", flush=True) # <--- CHECK LOGS
+    print(f"🔥 /start received from {m.from_user.id}", flush=True)
     await db.add_user(m.from_user.id)
     await m.reply(
         f"👋 नमस्ते {m.from_user.first_name}!\n\n"
