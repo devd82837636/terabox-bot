@@ -22,10 +22,9 @@ HEXA_ENDPOINT = os.getenv(
     "https://hexastore.apps.mistral.run/v1/extract",
 ).strip()
 
-HEXA_API_KEY = os.getenv(
-    "HEXA_API_KEY",
-    "hx_free_tipAizb22YVWHJ1G0b-J-_kw-82El9eb",
-).strip()
+# Key code me nahi rakhi. Sirf Render Environment se aayegi.
+# Khali ho to Hexa skip ho jata hai.
+HEXA_API_KEY = os.getenv("HEXA_API_KEY", "").strip()
 
 
 # Known TeraBox aur mirror domains.
@@ -305,20 +304,64 @@ def _parse_files(data):
 
 # ============ WDZONE API CALL ============
 async def _wdzone(client, link):
+    """(files, reason) return karta hai. reason = fail hone ki wajah."""
     api = WDZONE.format(url=link)
     tries = [("direct", api)]
     if PROXY:
         tries.append(("proxy", PROXY.rstrip("/") + "/?url=" + quote(api, safe="")))
+
+    reasons = []
     for label, a in tries:
         try:
             r = await client.get(a, headers={"User-Agent": UA})
-            print(f"wdzone {label} {r.status_code}: {r.text[:150]}", flush=True)
-            files = _parse_wdzone(r.json())
+            body = r.text[:150].replace("\n", " ")
+            print(f"wdzone {label} {r.status_code}: {body}", flush=True)
+            try:
+                files = _parse_wdzone(r.json())
+            except Exception:
+                reasons.append(f"{label} HTTP {r.status_code}, JSON nahi")
+                continue
             if files:
-                return files
+                return files, ""
+            reasons.append(f"{label} HTTP {r.status_code}, files khali")
         except Exception as e:
             print(f"wdzone {label} error: {e}", flush=True)
-    return []
+            reasons.append(f"{label} error: {str(e)[:60]}")
+    return [], "; ".join(reasons)
+
+
+async def _hexa(client, link):
+    """(files, reason). 429/401/403 par retry nahi karta."""
+    headers = {
+        "X-API-Key": HEXA_API_KEY,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": UA,
+    }
+    try:
+        r = await client.post(HEXA_ENDPOINT, headers=headers, json={"url": link})
+    except Exception as e:
+        return [], f"error: {str(e)[:60]}"
+
+    if r.status_code in (401, 403):
+        return [], f"key invalid/denied ({r.status_code})"
+    if r.status_code == 429:
+        return [], "rate limit (429)"
+    if r.status_code >= 400:
+        return [], f"HTTP {r.status_code}: {r.text[:80]}"
+
+    try:
+        data = r.json()
+    except Exception:
+        return [], "JSON nahi mila"
+    if not isinstance(data, dict) or not data.get("ok"):
+        err = data.get("error") or data.get("message") if isinstance(data, dict) else None
+        return [], str(err or "resolve nahi hua")[:80]
+
+    files = _parse_files(data)
+    if not files:
+        return [], "download_link nahi mila"
+    return files, ""
 
 
 # ============ MAIN GET_FILES FUNCTION ============
@@ -328,95 +371,45 @@ async def get_files(url, cookie=""):
     if not normalized:
         raise Exception("Valid TeraBox link nahi mila.")
 
-    timeout = httpx.Timeout(
-        connect=30.0,
-        read=45.0,
-        write=30.0,
-        pool=30.0,
-    )
+    timeout = httpx.Timeout(connect=30.0, read=45.0, write=30.0, pool=30.0)
 
-    async with httpx.AsyncClient(
-        follow_redirects=True,
-        timeout=timeout,
-    ) as client:
-        
-        # --- 1. TRY WDZONE FIRST ---
-        surl = _surl(normalized)
-        cands = ([f"https://terasharelink.com/s/1{surl}",
-                  f"https://www.1024tera.com/s/1{surl}"] if surl else [normalized])
-        
+    surl = _surl(normalized)
+    cands = []
+    if surl:
+        cands += [
+            f"https://terasharelink.com/s/1{surl}",
+            f"https://www.1024tera.com/s/1{surl}",
+        ]
+    if normalized not in cands:
+        cands.append(normalized)
+
+    problems = []
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
+
+        # 1. WDZONE (primary)
+        wd_reasons = []
         for link in cands:
-            files = await _wdzone(client, link)
+            files, reason = await _wdzone(client, link)
             if files:
                 print(f"✅ wdzone resolved {len(files)} file(s)", flush=True)
                 return files
+            wd_reasons.append(reason)
+        problems.append("wdzone: " + (wd_reasons[0] if wd_reasons else "fail"))
 
-        print("⚠️ wdzone fail ho gaya, ab Hexa API try kar rahe hain...", flush=True)
-
-        # --- 2. TRY HEXA AS BACKUP ---
-        if not HEXA_API_KEY:
-            raise Exception("HEXA_API_KEY missing hai. Render Environment me key add karo.")
-
-        headers = {
-            "X-API-Key": HEXA_API_KEY,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "User-Agent": UA,
-        }
-
-        payload = {"url": normalized}
-        last_error = "Unknown extractor error"
-
-        for attempt in range(3):
-            try:
-                response = await client.post(
-                    HEXA_ENDPOINT,
-                    headers=headers,
-                    json=payload,
-                )
-
-                if response.status_code == 401:
-                    raise Exception("Extractor API key invalid hai. Nayi HEXA_API_KEY chahiye.")
-                if response.status_code == 403:
-                    raise Exception("Extractor API access denied. Nayi API key try karo.")
-                if response.status_code == 429:
-                    raise Exception("Free extractor API rate limit khatam. Thodi der baad try karo.")
-                if response.status_code >= 400:
-                    body = response.text[:200].replace("\n", " ")
-                    raise Exception(f"Extractor HTTP {response.status_code}: {body}")
-
-                try:
-                    data = response.json()
-                except Exception:
-                    body = response.text[:200].replace("\n", " ")
-                    raise Exception(f"Extractor ne JSON nahi diya: {body}")
-
-                if not isinstance(data, dict):
-                    raise Exception("Extractor response invalid hai.")
-
-                if not data.get("ok"):
-                    api_error = (
-                        data.get("error")
-                        or data.get("message")
-                        or "Extractor ne link resolve nahi kiya."
-                    )
-                    raise Exception(str(api_error))
-
-                files = _parse_files(data)
-
-                if not files:
-                    raise Exception("Extractor ne file metadata diya, lekin download_link nahi diya.")
-
+        # 2. HEXA (backup, sirf agar HEXA_API_KEY env me ho)
+        if HEXA_API_KEY:
+            print("⚠️ wdzone fail, Hexa try kar rahe hain...", flush=True)
+            files, reason = await _hexa(client, normalized)
+            if files:
                 print(f"✅ Hexa resolved {len(files)} file(s)", flush=True)
                 return files
+            problems.append("hexa: " + reason)
 
-            except Exception as error:
-                last_error = str(error)
-                print(f"Hexa attempt {attempt + 1}/3 failed: {last_error}", flush=True)
-                if attempt < 2:
-                    await asyncio.sleep(attempt + 1)
-
-    raise Exception(f"Download link resolve nahi hua: {last_error}")
+    raise Exception(
+        "Link resolve nahi hua (share private/expired ho sakta hai). "
+        + " | ".join(problems)
+    )
 
 
 async def download(
@@ -431,111 +424,103 @@ async def download(
 
     proxy = str(proxy or "").strip().rstrip("/")
 
+    # (label, url, cookie bhejna hai ya nahi)
     targets = []
-
     if proxy:
-        targets.append(
-            ("Cloudflare proxy", f"{proxy}/?url={quote(url, safe='')}", True) # Proxy ko bhi cookie bhejenge
-        )
-
-    targets.append(("Direct TeraBox", url, True))
+        proxied = f"{proxy}/?url={quote(url, safe='')}"
+        targets.append(("proxy", proxied, False))
+        if cookie:
+            targets.append(("proxy+cookie", proxied, True))
+    targets.append(("direct", url, False))
+    if cookie:
+        targets.append(("direct+cookie", url, True))
 
     temp_path = path + ".part"
     errors = []
 
-    for label, fetch_url, send_cookie in targets:
+    def _cleanup():
         if os.path.exists(temp_path):
             try:
                 os.remove(temp_path)
             except Exception:
                 pass
 
+    for label, fetch_url, send_cookie in targets:
+        _cleanup()
+
         headers = {
             "User-Agent": UA,
             "Accept": "*/*",
             "Connection": "keep-alive",
+            "Referer": "https://www.terabox.com/",
         }
+        if send_cookie and cookie:
+            headers["Cookie"] = cookie
 
-        if send_cookie:
-            headers["Referer"] = "https://www.terabox.com/"
-            if cookie:
-                headers["Cookie"] = cookie
-
-        timeout = httpx.Timeout(
-            connect=30.0,
-            read=None,
-            write=30.0,
-            pool=30.0,
-        )
+        timeout = httpx.Timeout(connect=30.0, read=None, write=30.0, pool=30.0)
 
         try:
             async with httpx.AsyncClient(
-                follow_redirects=True,
-                timeout=timeout,
-                headers=headers,
+                follow_redirects=True, timeout=timeout, headers=headers
             ) as client:
-
                 async with client.stream("GET", fetch_url) as response:
-                    if response.status_code in (401, 403):
-                        raise Exception(f"HTTP {response.status_code}")
-                    if response.status_code == 404:
-                        raise Exception("HTTP 404: download link expire ho gaya")
-                    if response.status_code >= 400:
-                        raise Exception(f"HTTP {response.status_code}")
+                    ctype = response.headers.get("content-type", "").lower()
+
+                    # Error page / JSON aaya to uska text dikhao
+                    if (
+                        response.status_code >= 400
+                        or "html" in ctype
+                        or "json" in ctype
+                        or ctype.startswith("text/")
+                    ):
+                        body = b""
+                        async for chunk in response.aiter_bytes(1024):
+                            body = chunk
+                            break
+                        snippet = body.decode("utf-8", "ignore")[:120].replace("\n", " ")
+                        print(
+                            f"❌ {label}: HTTP {response.status_code} "
+                            f"{ctype} :: {snippet}",
+                            flush=True,
+                        )
+                        raise Exception(
+                            f"HTTP {response.status_code} {ctype.split(';')[0]} "
+                            f"{snippet[:60]}".strip()
+                        )
 
                     total = int(response.headers.get("content-length", "0") or 0)
                     downloaded = 0
 
-                    with open(temp_path, "wb") as file:
+                    with open(temp_path, "wb") as fp:
                         async for chunk in response.aiter_bytes(chunk_size=512 * 1024):
                             if not chunk:
                                 continue
-                            file.write(chunk)
+                            fp.write(chunk)
                             downloaded += len(chunk)
-
                             if progress:
                                 await progress(downloaded, total)
 
-            if not os.path.exists(temp_path):
-                raise Exception("Downloaded file create nahi hui.")
+            size = os.path.getsize(temp_path) if os.path.exists(temp_path) else 0
+            if size <= 0:
+                raise Exception("file empty aayi")
 
-            downloaded_size = os.path.getsize(temp_path)
-
-            if downloaded_size <= 0:
-                raise Exception("Downloaded file empty hai.")
-                
-            # --- NAYA LOGIC: Agar file 1KB se choti hai ---
-            if downloaded_size < 1024:
-                error_content = ""
-                try:
-                    with open(temp_path, "r", errors="ignore") as f:
-                        error_content = f.read()[:200] # Pehle 200 characters
-                except:
-                    pass
-                print(f"❌ Corrupt file from {label}. Content: {error_content}", flush=True)
-                raise Exception(f"TeraBox error (Bypass/Expired) via {label}")
-            # ----------------------------------------------
+            # Chhoti file (<1KB) = error page, asli file nahi
+            if size < 1024:
+                with open(temp_path, "r", errors="ignore") as f:
+                    snippet = f.read(120).replace("\n", " ")
+                print(f"❌ {label}: chhoti file {size}B :: {snippet}", flush=True)
+                raise Exception(f"chhoti file ({size}B): {snippet[:60]}")
 
             os.replace(temp_path, path)
-            print(f"✅ Downloaded through {label}: {downloaded_size} bytes", flush=True)
+            print(f"✅ Downloaded via {label}: {size} bytes", flush=True)
             return path
 
         except asyncio.CancelledError:
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except Exception:
-                    pass
+            _cleanup()
             raise
-
         except Exception as error:
             errors.append(f"{label}: {error}")
             print(f"Download attempt failed via {label}: {error}", flush=True)
 
-    if os.path.exists(temp_path):
-        try:
-            os.remove(temp_path)
-        except Exception:
-            pass
-
-    raise Exception("Download fail hua. " + " | ".join(errors))
+    _cleanup()
+    raise Exception("Download fail. " + " | ".join(errors))
