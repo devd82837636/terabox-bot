@@ -631,4 +631,15 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    import sys
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        loop.run_until_complete(main())
+    except KeyboardInterrupt:
+        pass
+    except Exception as e:
+        print(f"Shutdown error: {e}", flush=True)
+    finally:
+        loop.close()
+        sys.exit(0)
