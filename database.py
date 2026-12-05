@@ -1,5 +1,8 @@
 import time
+from datetime import datetime, timedelta, timezone
+
 from motor.motor_asyncio import AsyncIOMotorClient
+
 import config
 
 _client = None
@@ -19,7 +22,8 @@ async def init_db():
 
 
 def _today():
-    return time.strftime("%Y-%m-%d")
+    tz = timezone(timedelta(minutes=config.TZ_OFFSET_MIN))
+    return datetime.now(tz).strftime("%Y-%m-%d")
 
 
 async def add_user(user_id):
@@ -50,7 +54,6 @@ async def is_premium(user_id):
 
 
 async def remaining(user_id, free_limit):
-    """Aaj kitne free downloads bache. Premium -> None (unlimited)."""
     if await is_premium(user_id):
         return None
     u = await get_user(user_id)
@@ -59,7 +62,6 @@ async def remaining(user_id, free_limit):
 
 
 async def consume(user_id):
-    """Ek download count karo (daily + lifetime)."""
     u = await get_user(user_id)
     today = _today()
     day_count = (u.get("day_count", 0) + 1) if (u and u.get("day_key") == today) else 1
@@ -70,7 +72,6 @@ async def consume(user_id):
 
 
 async def set_premium(user_id, days):
-    """Agar pehle se premium hai to din usi expiry me jud jayenge."""
     now = int(time.time())
     u = await get_user(user_id)
     base = now
@@ -79,7 +80,16 @@ async def set_premium(user_id, days):
     until = base + days * 86400
     await users.update_one(
         {"user_id": user_id},
-        {"$set": {"is_premium": True, "premium_until": until}},
+        {
+            "$set": {"is_premium": True, "premium_until": until},
+            "$setOnInsert": {
+                "user_id": user_id,
+                "joined_at": now,
+                "total_dl": 0,
+                "day_key": "",
+                "day_count": 0,
+            },
+        },
         upsert=True,
     )
     return until
@@ -111,6 +121,13 @@ async def set_cache(url_key, file_id, file_type):
         {"$set": {"file_id": file_id, "file_type": file_type}},
         upsert=True,
     )
+
+
+async def delete_cache(url_key):
+    try:
+        await cache.delete_one({"url_key": url_key})
+    except Exception as e:
+        print(f"cache delete fail: {e}", flush=True)
 
 
 async def all_user_ids():
