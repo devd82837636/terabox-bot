@@ -323,9 +323,6 @@ async def _wdzone(client, link):
 
 # ============ MAIN GET_FILES FUNCTION ============
 async def get_files(url, cookie=""):
-    """
-    Pehle WDZONE se try karega. Fail hone par HEXA API use karega.
-    """
     normalized = find_link(url) or _normalize_url(url)
 
     if not normalized:
@@ -506,6 +503,11 @@ async def download(
 
             if downloaded_size <= 0:
                 raise Exception("Downloaded file empty hai.")
+                
+            # --- YE NAYA CHECK ADD KAR DIYA GAYA HAI ---
+            if downloaded_size < 1024:
+                raise Exception("TeraBox ne corrupt ya error file bheji hai (Bypass/Expired).")
+            # -------------------------------------------
 
             os.replace(temp_path, path)
 
