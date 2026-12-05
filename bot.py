@@ -5,7 +5,7 @@ import asyncio
 
 from aiohttp import web
 from pyrogram import Client, filters, idle
-from pyrogram.enums import ChatMemberStatus
+from pyrogram.enums import ChatMemberStatus, ParseMode
 from pyrogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup,
 )
@@ -34,13 +34,16 @@ PLANS_BTN = InlineKeyboardMarkup(
     [[InlineKeyboardButton("✨ Check Plans ✨", callback_data="plans")]]
 )
 
-# Jinhone "Buy Premium" dabaya hai, sirf unke screenshot owner ko jayenge
-waiting_payment = set()
-active_tasks = {}   # user_id -> asyncio.Task
+VIDEO_EXT = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".3gp", ".flv", ".ts")
+PHOTO_EXT = (".jpg", ".jpeg", ".png", ".webp")
+
+waiting_payment = set()   # jinhone "Buy Premium" dabaya
+active_tasks = {}         # user_id -> asyncio.Task
 
 
+# ============ Helpers ============
 def human(n):
-    n = float(n)
+    n = float(n or 0)
     for u in ["B", "KB", "MB", "GB"]:
         if n < 1024:
             return f"{n:.1f} {u}"
@@ -49,12 +52,42 @@ def human(n):
 
 
 def safe_name(name):
-    name = re.sub(r"[\\/:*?\"<>|]", "_", name)
+    name = re.sub(r"[\\/:*?\"<>|\n\r\t]", "_", str(name or "file")).strip()
     return name[:150] or "file"
 
 
 def fmt_date(ts):
     return time.strftime("%d %b %Y", time.localtime(ts))
+
+
+async def safe_edit(msg, text):
+    try:
+        await msg.edit(text, parse_mode=ParseMode.DISABLED)
+    except Exception:
+        pass
+
+
+async def safe_delete(msg):
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+
+
+def make_progress(status, fname, label):
+    last = [0.0]
+
+    async def _prog(done, total):
+        now = time.time()
+        if now - last[0] < 5:
+            return
+        last[0] = now
+        pct = done * 100 // total if total else 0
+        await safe_edit(
+            status, f"{label}\n📁 {fname}\n{pct}% • {human(done)} / {human(total)}"
+        )
+
+    return _prog
 
 
 # ============ Force Subscribe ============
@@ -78,18 +111,26 @@ async def channel_link(ch):
         if chat.invite_link:
             return chat.invite_link
         return await app.export_chat_invite_link(ch)
-    except Exception:
-        return "https://t.me/"
+    except Exception as e:
+        print(f"FSUB link error {ch}: {e}", flush=True)
+        return None
 
 
 async def fsub_guard(message):
     """True = allowed. False = join message bhej diya."""
+    if not config.FSUB_CHANNELS:
+        return True
     pending = await not_joined(message.from_user.id)
     if not pending:
         return True
     buttons = []
     for ch in pending:
-        buttons.append([InlineKeyboardButton("📢 Join Channel", url=await channel_link(ch))])
+        link = await channel_link(ch)
+        if link:
+            buttons.append([InlineKeyboardButton("📢 Join Channel", url=link)])
+    if not buttons:
+        # Bot channel me admin nahi hai -> user ko block mat karo
+        return True
     buttons.append([InlineKeyboardButton("✅ Joined", callback_data="check_fsub")])
     await message.reply(
         "आपको इस बॉट का उपयोग करने से पहले नीचे दिए गए चैनल्स को जॉइन करना होगा 👇",
@@ -199,10 +240,7 @@ async def cb_fsub(_, q):
         await q.answer("अभी भी सारे चैनल जॉइन नहीं हुए ❌", show_alert=True)
     else:
         await q.answer("धन्यवाद! अब लिंक भेजें ✅", show_alert=True)
-        try:
-            await q.message.delete()
-        except Exception:
-            pass
+        await safe_delete(q.message)
 
 
 @app.on_callback_query(filters.regex("^plans$"))
@@ -262,15 +300,16 @@ async def payment_proof(_, m):
         await m.copy(
             config.OWNER_ID,
             caption=(
-                "💰 **Payment Proof**\n\n"
-                f"👤 User: {m.from_user.mention}\n"
-                f"🆔 ID: `{uid}`\n"
+                "💰 Payment Proof\n\n"
+                f"👤 User: {m.from_user.first_name}\n"
+                f"🆔 ID: {uid}\n"
                 f"📛 Username: @{m.from_user.username or 'none'}"
             ),
+            parse_mode=ParseMode.DISABLED,
             reply_markup=kb,
         )
     except Exception as e:
-        print(f"Owner ko proof nahi gaya: {e}")
+        print(f"Owner ko proof nahi gaya: {e}", flush=True)
 
 
 @app.on_callback_query(filters.regex(r"^ap_(\d+)_(\d+)$"))
@@ -280,6 +319,7 @@ async def cb_approve(_, q):
 
     uid = int(q.matches[0].group(1))
     days = int(q.matches[0].group(2))
+    await db.add_user(uid)
     until = await db.set_premium(uid, days)
 
     try:
@@ -295,7 +335,8 @@ async def cb_approve(_, q):
 
     try:
         await q.edit_message_caption(
-            (q.message.caption or "") + f"\n\n✅ APPROVED: {days} days (till {fmt_date(until)})"
+            (q.message.caption or "") + f"\n\n✅ APPROVED: {days} days (till {fmt_date(until)})",
+            parse_mode=ParseMode.DISABLED,
         )
     except Exception:
         pass
@@ -318,7 +359,10 @@ async def cb_reject(_, q):
         pass
 
     try:
-        await q.edit_message_caption((q.message.caption or "") + "\n\n❌ REJECTED")
+        await q.edit_message_caption(
+            (q.message.caption or "") + "\n\n❌ REJECTED",
+            parse_mode=ParseMode.DISABLED,
+        )
     except Exception:
         pass
     await q.answer("Reject kar diya")
@@ -384,7 +428,7 @@ async def broadcast_cmd(_, m):
         except Exception:
             fail += 1
         await asyncio.sleep(0.05)
-    await status.edit(f"✅ Sent: {ok}\n❌ Failed: {fail}")
+    await safe_edit(status, f"✅ Sent: {ok}\n❌ Failed: {fail}")
 
 
 # ============ Main link handler ============
@@ -416,96 +460,118 @@ async def handle_link(_, m):
     active_tasks[uid] = asyncio.create_task(process(m, link))
 
 
+async def send_cached(m, cached):
+    cap = "⚡ Fast delivery"
+    try:
+        if cached["file_type"] == "video":
+            await m.reply_video(cached["file_id"], caption=cap)
+        elif cached["file_type"] == "photo":
+            await m.reply_photo(cached["file_id"], caption=cap)
+        else:
+            await m.reply_document(cached["file_id"], caption=cap)
+        return True
+    except Exception as e:
+        print(f"Cache send fail: {e}", flush=True)
+        return False
+
+
+async def upload(m, path, fname, status):
+    prog = make_progress(status, fname, "📤 Uploading")
+    cap = f"✅ {fname}"
+    low = fname.lower()
+    if low.endswith(VIDEO_EXT):
+        sent = await m.reply_video(
+            path, caption=cap, parse_mode=ParseMode.DISABLED,
+            supports_streaming=True, progress=prog,
+        )
+        return "video", sent.video.file_id
+    if low.endswith(PHOTO_EXT):
+        sent = await m.reply_photo(
+            path, caption=cap, parse_mode=ParseMode.DISABLED, progress=prog,
+        )
+        return "photo", sent.photo.file_id
+    sent = await m.reply_document(
+        path, caption=cap, parse_mode=ParseMode.DISABLED, progress=prog,
+    )
+    return "doc", sent.document.file_id
+
+
 async def process(m, link):
     uid = m.from_user.id
     status = await m.reply("🔎 लिंक चेक कर रहा हूँ...")
+    # Alag domain par same file ho to bhi cache mile
+    cache_key = terabox._surl(link) or link
     path = None
 
     try:
-        # Cache: same link pehle aaya ho to turant bhejo
-        cached = await db.get_cache(link)
-        if cached:
-            try:
-                if cached["file_type"] == "video":
-                    await m.reply_video(cached["file_id"], caption="⚡ Fast delivery")
-                elif cached["file_type"] == "photo":
-                    await m.reply_photo(cached["file_id"], caption="⚡ Fast delivery")
-                else:
-                    await m.reply_document(cached["file_id"], caption="⚡ Fast delivery")
-                await db.consume(uid)
-                await status.delete()
-                return
-            except Exception:
-                pass  # cache kharab, fresh download
+        cached = await db.get_cache(cache_key)
+        if cached and await send_cached(m, cached):
+            await db.consume(uid)
+            await safe_delete(status)
+            return
 
         files = await terabox.get_files(link, config.TERABOX_COOKIE)
         os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+
         sent_any = False
+        errors = []
 
         for f in files:
-            if f["size"] > config.MAX_SIZE:
-                await m.reply(f"⚠️ {f['name']} 2GB से बड़ी है, स्किप की गई।")
+            fname = safe_name(f.get("name"))
+            size = int(f.get("size") or 0)
+
+            if size > config.MAX_SIZE:
+                errors.append(f"{fname}: 2GB से बड़ी है, स्किप")
                 continue
 
-            fname = safe_name(f["name"])
-            path = os.path.join(config.DOWNLOAD_DIR, f"{uid}_{fname}")
-            await status.edit(f"⬇️ डाउनलोड हो रहा है\n📁 {fname}\n📦 {human(f['size'])}")
+            path = os.path.join(config.DOWNLOAD_DIR, f"{uid}_{int(time.time())}_{fname}")
+            await safe_edit(status, f"⬇️ डाउनलोड हो रहा है\n📁 {fname}\n📦 {human(size)}")
 
-            last = [0.0]
-
-            async def prog(done, total, label="⬇️ Downloading"):
-                now = time.time()
-                if now - last[0] >= 5:
-                    last[0] = now
-                    pct = done * 100 // total if total else 0
-                    try:
-                        await status.edit(
-                            f"{label}\n📁 {fname}\n{pct}% • {human(done)} / {human(total)}"
-                        )
-                    except Exception:
-                        pass
-
-            async def up_prog(done, total):
-                await prog(done, total, "📤 Uploading")
-
-            await terabox.download(f["download_url"], config.TERABOX_COOKIE, path, prog)
-
-            low = fname.lower()
-            if low.endswith((".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v")):
-                sent = await m.reply_video(
-                    path, caption=f"✅ {fname}", supports_streaming=True, progress=up_prog
+            try:
+                await terabox.download(
+                    f["download_url"],
+                    cookie=config.TERABOX_COOKIE,
+                    path=path,
+                    progress=make_progress(status, fname, "⬇️ Downloading"),
+                    proxy=config.DOWNLOAD_PROXY,
                 )
-                ftype, fid = "video", sent.video.file_id
-            elif low.endswith((".jpg", ".jpeg", ".png", ".webp")):
-                sent = await m.reply_photo(path, caption=f"✅ {fname}", progress=up_prog)
-                ftype, fid = "photo", sent.photo.file_id
-            else:
-                sent = await m.reply_document(path, caption=f"✅ {fname}", progress=up_prog)
-                ftype, fid = "doc", sent.document.file_id
 
-            if len(files) == 1:
-                await db.set_cache(link, fid, ftype)
-            sent_any = True
+                if os.path.getsize(path) > config.MAX_SIZE:
+                    errors.append(f"{fname}: 2GB से बड़ी है, स्किप")
+                    continue
 
-            if os.path.exists(path):
-                os.remove(path)
-            path = None
+                await safe_edit(status, f"📤 Telegram पर भेज रहा हूँ\n📁 {fname}")
+                ftype, fid = await upload(m, path, fname, status)
+
+                if len(files) == 1:
+                    await db.set_cache(cache_key, fid, ftype)
+                sent_any = True
+
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"File fail {fname}: {e}", flush=True)
+                errors.append(f"{fname}: {e}")
+            finally:
+                if path and os.path.exists(path):
+                    os.remove(path)
+                path = None
 
         # Ek link = ek download count
         if sent_any:
             await db.consume(uid)
-        await status.delete()
+            await safe_delete(status)
+        else:
+            await safe_edit(status, "❌ कोई फ़ाइल नहीं भेज पाया।")
+
+        if errors:
+            await m.reply("⚠️ " + "\n".join(errors)[:3500], parse_mode=ParseMode.DISABLED)
 
     except asyncio.CancelledError:
-        try:
-            await status.edit("🛑 रद्द कर दिया गया।")
-        except Exception:
-            pass
+        await safe_edit(status, "🛑 रद्द कर दिया गया।")
     except Exception as e:
-        try:
-            await status.edit(f"❌ Error: {e}")
-        except Exception:
-            pass
+        print(f"Process error: {e}", flush=True)
+        await safe_edit(status, f"❌ Error: {e}")
     finally:
         if path and os.path.exists(path):
             os.remove(path)
@@ -523,7 +589,7 @@ async def start_web():
     runner = web.AppRunner(web_app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", config.PORT).start()
-    print(f"🌐 Web server on port {config.PORT}")
+    print(f"🌐 Web server on port {config.PORT}", flush=True)
 
 
 async def main():
@@ -531,7 +597,8 @@ async def main():
     await start_web()
     await app.start()
     me = await app.get_me()
-    print(f"✅ Bot started as @{me.username}")
+    print(f"✅ Bot started as @{me.username}", flush=True)
+    print(f"🔁 Download proxy: {'ON' if config.DOWNLOAD_PROXY else 'OFF'}", flush=True)
     await idle()
     await app.stop()
 
