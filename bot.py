@@ -14,7 +14,7 @@ import config
 import database as db
 import terabox
 
-# in_memory=True: Render ki disk ephemeral hai, session file nahi banegi
+
 app = Client(
     "terabox_bot",
     api_id=config.API_ID,
@@ -37,11 +37,11 @@ PLANS_BTN = InlineKeyboardMarkup(
 VIDEO_EXT = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".3gp", ".flv", ".ts")
 PHOTO_EXT = (".jpg", ".jpeg", ".png", ".webp")
 
-waiting_payment = set()   # jinhone "Buy Premium" dabaya
-active_tasks = {}         # user_id -> asyncio.Task
+waiting_payment = set()
+active_tasks = {}
 
 
-# ============ Helpers ============
+# ============ helpers ============
 def human(n):
     n = float(n or 0)
     for u in ["B", "KB", "MB", "GB"]:
@@ -90,19 +90,7 @@ def make_progress(status, fname, label):
     return _prog
 
 
-# ============ Force Subscribe ============
-async def not_joined(user_id):
-    pending = []
-    for ch in config.FSUB_CHANNELS:
-        try:
-            m = await app.get_chat_member(ch, user_id)
-            if m.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
-                pending.append(ch)
-        except Exception:
-            pending.append(ch)
-    return pending
-
-
+# ============ force subscribe ============
 async def channel_link(ch):
     try:
         chat = await app.get_chat(ch)
@@ -116,11 +104,23 @@ async def channel_link(ch):
         return None
 
 
+async def check_fsub(user_id):
+    pending = []
+    for ch in config.FSUB_CHANNELS:
+        try:
+            m = await app.get_chat_member(ch, user_id)
+            if m.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+                if await channel_link(ch):
+                    pending.append(ch)
+        except Exception as e:
+            print(f"FSUB check fail {ch}: {e}", flush=True)
+    return pending
+
+
 async def fsub_guard(message):
-    """True = allowed. False = join message bhej diya."""
     if not config.FSUB_CHANNELS:
         return True
-    pending = await not_joined(message.from_user.id)
+    pending = await check_fsub(message.from_user.id)
     if not pending:
         return True
     buttons = []
@@ -129,7 +129,6 @@ async def fsub_guard(message):
         if link:
             buttons.append([InlineKeyboardButton("📢 Join Channel", url=link)])
     if not buttons:
-        # Bot channel me admin nahi hai -> user ko block mat karo
         return True
     buttons.append([InlineKeyboardButton("✅ Joined", callback_data="check_fsub")])
     await message.reply(
@@ -139,13 +138,13 @@ async def fsub_guard(message):
     return False
 
 
-# ============ User commands ============
+# ============ user commands ============
 @app.on_message(filters.command("start") & filters.private)
 async def start_cmd(_, m):
     await db.add_user(m.from_user.id)
     await m.reply(
         f"👋 नमस्ते {m.from_user.first_name}!\n\n"
-        "मैं **TeraBox Video & Photo Downloader** बॉट हूँ।\n"
+        "मैं TeraBox Video & Photo Downloader बॉट हूँ।\n"
         "कोई भी TeraBox लिंक भेजें, मैं फ़ाइल यहीं भेज दूँगा।\n"
         "HD क्वालिटी, 2GB तक। 🚀",
         reply_markup=MENU,
@@ -155,7 +154,7 @@ async def start_cmd(_, m):
 @app.on_message(filters.command("help") & filters.private)
 async def help_cmd(_, m):
     await m.reply(
-        "📖 **कैसे इस्तेमाल करें**\n"
+        "📖 कैसे इस्तेमाल करें\n"
         "1. TeraBox लिंक कॉपी करें\n"
         "2. यहाँ भेजें\n"
         "3. फ़ाइल का इंतज़ार करें\n\n"
@@ -169,7 +168,7 @@ async def help_cmd(_, m):
 @app.on_message(filters.command("privacy") & filters.private)
 async def privacy_cmd(_, m):
     await m.reply(
-        "🔒 **Privacy Policy**\n\n"
+        "🔒 Privacy Policy\n\n"
         "• हम सिर्फ आपका Telegram ID और डाउनलोड काउंट स्टोर करते हैं।\n"
         "• फ़ाइलें भेजने के बाद सर्वर से तुरंत डिलीट हो जाती हैं।\n"
         "• कोई डेटा किसी तीसरे पक्ष को नहीं दिया जाता।"
@@ -187,14 +186,12 @@ async def send_plan(user_id, m):
     prem = await db.is_premium(user_id)
     rem = await db.remaining(user_id, config.FREE_LIMIT)
     rem_txt = "Unlimited ✨" if rem is None else f"{rem}/{config.FREE_LIMIT}"
-
     expiry = ""
     if prem and u:
         expiry = f"\n📅 Valid till: {fmt_date(u.get('premium_until', 0))}"
-
     await m.reply(
-        "🧑‍💻 **My Plan**\n\n"
-        f"🆔 Your ID: `{user_id}`\n"
+        "🧑‍💻 My Plan\n\n"
+        f"🆔 Your ID: {user_id}\n"
         f"Premium Member: {'✅' if prem else '❌'}{expiry}\n"
         f"Free limit: Remaining {rem_txt} downloads\n"
         f"Total files downloaded: {u.get('total_dl', 0) if u else 0}",
@@ -212,7 +209,7 @@ async def cancel_cmd(_, m):
         await m.reply("कोई डाउनलोड चालू नहीं है।")
 
 
-# ============ Menu buttons ============
+# ============ menu buttons ============
 @app.on_message(filters.private & filters.regex(r"^🧑‍💻 My plan$"))
 async def my_plan_btn(_, m):
     await send_plan(m.from_user.id, m)
@@ -233,10 +230,10 @@ async def promo_btn(_, m):
     await m.reply(f"📝 Paid promotion के लिए संपर्क करें: @{config.SUPPORT_USERNAME}")
 
 
-# ============ Callbacks ============
+# ============ callbacks ============
 @app.on_callback_query(filters.regex("^check_fsub$"))
 async def cb_fsub(_, q):
-    if await not_joined(q.from_user.id):
+    if await check_fsub(q.from_user.id):
         await q.answer("अभी भी सारे चैनल जॉइन नहीं हुए ❌", show_alert=True)
     else:
         await q.answer("धन्यवाद! अब लिंक भेजें ✅", show_alert=True)
@@ -246,7 +243,7 @@ async def cb_fsub(_, q):
 @app.on_callback_query(filters.regex("^plans$"))
 async def cb_plans(_, q):
     await q.message.reply(
-        "✨ **Premium Plans**\n\n"
+        "✨ Premium Plans\n\n"
         f"• 1 महीना - ₹{config.PRICE_1M}\n"
         f"• 3 महीने - ₹{config.PRICE_3M}\n"
         f"• 1 साल - ₹{config.PRICE_1Y}\n\n"
@@ -264,19 +261,19 @@ async def cb_plans(_, q):
 async def cb_buy(_, q):
     waiting_payment.add(q.from_user.id)
     await q.message.reply(
-        "💳 **Payment कैसे करें**\n\n"
-        f"UPI ID: `{config.UPI_ID}`\n\n"
+        "💳 Payment कैसे करें\n\n"
+        f"UPI ID: {config.UPI_ID}\n\n"
         f"• 1 महीना - ₹{config.PRICE_1M}\n"
         f"• 3 महीने - ₹{config.PRICE_3M}\n"
         f"• 1 साल - ₹{config.PRICE_1Y}\n\n"
         "1️⃣ ऊपर दिए UPI पर पैसे भेजें\n"
-        "2️⃣ Payment का **screenshot इसी चैट में भेजें**\n"
+        "2️⃣ Payment का screenshot इसी चैट में भेजें\n"
         "3️⃣ Verify होते ही आपका Premium चालू हो जाएगा ✅"
     )
     await q.answer()
 
 
-# ============ Payment screenshot -> Owner ============
+# ============ payment proof → owner ============
 @app.on_message(filters.photo & filters.private)
 async def payment_proof(_, m):
     uid = m.from_user.id
@@ -316,23 +313,20 @@ async def payment_proof(_, m):
 async def cb_approve(_, q):
     if q.from_user.id != config.OWNER_ID:
         return await q.answer("सिर्फ owner के लिए।", show_alert=True)
-
     uid = int(q.matches[0].group(1))
     days = int(q.matches[0].group(2))
     await db.add_user(uid)
     until = await db.set_premium(uid, days)
-
     try:
         await app.send_message(
             uid,
-            "🎉 **Premium Activated!**\n\n"
+            "🎉 Premium Activated!\n\n"
             f"⏳ Validity: {days} दिन\n"
             f"📅 Valid till: {fmt_date(until)}\n"
             "♾ अब unlimited downloads कर सकते हैं। धन्यवाद ❤️"
         )
     except Exception:
         pass
-
     try:
         await q.edit_message_caption(
             (q.message.caption or "") + f"\n\n✅ APPROVED: {days} days (till {fmt_date(until)})",
@@ -347,7 +341,6 @@ async def cb_approve(_, q):
 async def cb_reject(_, q):
     if q.from_user.id != config.OWNER_ID:
         return await q.answer("सिर्फ owner के लिए।", show_alert=True)
-
     uid = int(q.matches[0].group(1))
     try:
         await app.send_message(
@@ -357,7 +350,6 @@ async def cb_reject(_, q):
         )
     except Exception:
         pass
-
     try:
         await q.edit_message_caption(
             (q.message.caption or "") + "\n\n❌ REJECTED",
@@ -368,7 +360,7 @@ async def cb_reject(_, q):
     await q.answer("Reject kar diya")
 
 
-# ============ Admin commands ============
+# ============ admin commands ============
 @app.on_message(filters.command("stats") & filters.user(config.OWNER_ID))
 async def stats_cmd(_, m):
     total, prem, dls = await db.stats()
@@ -381,11 +373,10 @@ async def addprem_cmd(_, m):
         _, uid, days = m.text.split()
         uid, days = int(uid), int(days)
     except Exception:
-        return await m.reply("Usage: /addpremium <user_id> <days>\nExample: /addpremium 123456789 30")
-
+        return await m.reply("Usage: /addpremium <user_id> <days>")
     await db.add_user(uid)
     until = await db.set_premium(uid, days)
-    await m.reply(f"✅ `{uid}` को {days} दिन का premium मिला (till {fmt_date(until)}).")
+    await m.reply(f"✅ {uid} को {days} दिन का premium मिला (till {fmt_date(until)}).")
     try:
         await app.send_message(
             uid, f"🎉 आपको {days} दिन का Premium मिल गया!\n📅 Valid till: {fmt_date(until)}"
@@ -402,7 +393,7 @@ async def remprem_cmd(_, m):
     except Exception:
         return await m.reply("Usage: /removepremium <user_id>")
     await db.remove_premium(uid)
-    await m.reply(f"✅ `{uid}` का premium हटा दिया।")
+    await m.reply(f"✅ {uid} का premium हटा दिया।")
 
 
 @app.on_message(filters.command("premiumlist") & filters.user(config.OWNER_ID))
@@ -410,9 +401,9 @@ async def premlist_cmd(_, m):
     rows = await db.premium_users()
     if not rows:
         return await m.reply("कोई premium user नहीं है।")
-    txt = f"💎 **Premium Users ({len(rows)})**\n\n"
+    txt = f"💎 Premium Users ({len(rows)})\n\n"
     for uid, until in rows:
-        txt += f"• `{uid}` till {fmt_date(until)}\n"
+        txt += f"• {uid} till {fmt_date(until)}\n"
     await m.reply(txt[:4000])
 
 
@@ -431,13 +422,12 @@ async def broadcast_cmd(_, m):
     await safe_edit(status, f"✅ Sent: {ok}\n❌ Failed: {fail}")
 
 
-# ============ Main link handler ============
+# ============ link handler ============
 @app.on_message(filters.text & filters.private & ~filters.regex(r"^/"))
 async def handle_link(_, m):
     link = terabox.find_link(m.text)
     if not link:
         return
-
     uid = m.from_user.id
     await db.add_user(uid)
 
@@ -479,13 +469,14 @@ async def upload(m, path, fname, status):
     prog = make_progress(status, fname, "📤 Uploading")
     cap = f"✅ {fname}"
     low = fname.lower()
+
     if low.endswith(VIDEO_EXT):
         sent = await m.reply_video(
             path, caption=cap, parse_mode=ParseMode.DISABLED,
             supports_streaming=True, progress=prog,
         )
         return "video", sent.video.file_id
-        
+
     if low.endswith(PHOTO_EXT):
         try:
             sent = await m.reply_photo(
@@ -493,8 +484,7 @@ async def upload(m, path, fname, status):
             )
             return "photo", sent.photo.file_id
         except Exception as e:
-            print(f"Photo fail hua, Document me bhej rahe hain: {e}", flush=True)
-            # NAYA: Agar photo fail ho jaye toh document ke roop me bhej do
+            print(f"Photo fail, document bhej rahe hain: {e}", flush=True)
             sent = await m.reply_document(
                 path, caption=cap, parse_mode=ParseMode.DISABLED,
             )
@@ -509,20 +499,23 @@ async def upload(m, path, fname, status):
 async def process(m, link):
     uid = m.from_user.id
     status = await m.reply("🔎 लिंक चेक कर रहा हूँ...")
-    # Alag domain par same file ho to bhi cache mile
-    cache_key = terabox._surl(link) or link
+    ck = terabox.cache_key(link)
     path = None
 
     try:
-        cached = await db.get_cache(cache_key)
-        if cached and await send_cached(m, cached):
-            await db.consume(uid)
-            await safe_delete(status)
-            return
+        cached = await db.get_cache(ck)
+        if cached:
+            if await send_cached(m, cached):
+                await db.consume(uid)
+                await safe_delete(status)
+                return
+            await db.delete_cache(ck)
 
         files = await terabox.get_files(link, config.TERABOX_COOKIE)
-        os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+        if not files:
+            raise Exception("Extractor ne koi file nahi di.")
 
+        os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
         sent_any = False
         errors = []
 
@@ -534,8 +527,12 @@ async def process(m, link):
                 errors.append(f"{fname}: 2GB से बड़ी है, स्किप")
                 continue
 
-            path = os.path.join(config.DOWNLOAD_DIR, f"{uid}_{int(time.time())}_{fname}")
-            await safe_edit(status, f"⬇️ डाउनलोड हो रहा है\n📁 {fname}\n📦 {human(size)}")
+            path = os.path.join(
+                config.DOWNLOAD_DIR, f"{uid}_{int(time.time())}_{fname}"
+            )
+            await safe_edit(
+                status, f"⬇️ डाउनलोड हो रहा है\n📁 {fname}\n📦 {human(size)}"
+            )
 
             try:
                 await terabox.download(
@@ -545,31 +542,27 @@ async def process(m, link):
                     progress=make_progress(status, fname, "⬇️ Downloading"),
                     proxy=config.DOWNLOAD_PROXY,
                 )
-
                 if os.path.getsize(path) > config.MAX_SIZE:
                     errors.append(f"{fname}: 2GB से बड़ी है, स्किप")
                     continue
-
                 await safe_edit(status, f"📤 Telegram पर भेज रहा हूँ\n📁 {fname}")
                 ftype, fid = await upload(m, path, fname, status)
-
                 if len(files) == 1:
-                    await db.set_cache(cache_key, fid, ftype)
+                    await db.set_cache(ck, fid, ftype)
                 sent_any = True
-
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 print(f"File fail {fname}: {e}", flush=True)
-                errors.append(f"{fname}: {e}")
+                detail = f"{fname}: {e}"
                 if uid == config.OWNER_ID:
-                    errors.append(f"🔗 (sirf owner ko) direct link, browser me kholke test karo:\n{f['download_url']}")
+                    detail += f"\n🔗 {str(f.get('download_url', ''))[:300]}"
+                errors.append(detail)
             finally:
                 if path and os.path.exists(path):
                     os.remove(path)
                 path = None
 
-        # Ek link = ek download count
         if sent_any:
             await db.consume(uid)
             await safe_delete(status)
@@ -577,20 +570,31 @@ async def process(m, link):
             await safe_edit(status, "❌ कोई फ़ाइल नहीं भेज पाया।")
 
         if errors:
-            await m.reply("⚠️ " + "\n".join(errors)[:3500], parse_mode=ParseMode.DISABLED)
+            await m.reply(
+                "⚠️ " + "\n".join(errors)[:3500],
+                parse_mode=ParseMode.DISABLED,
+            )
 
     except asyncio.CancelledError:
         await safe_edit(status, "🛑 रद्द कर दिया गया।")
     except Exception as e:
         print(f"Process error: {e}", flush=True)
-        await safe_edit(status, f"❌ Error: {e}")
+        await safe_edit(status, f"❌ Error: {str(e)[:900]}")
+        if uid != config.OWNER_ID:
+            try:
+                await app.send_message(
+                    config.OWNER_ID,
+                    f"⚠️ User {uid} error:\n{str(e)[:3500]}",
+                )
+            except Exception:
+                pass
     finally:
         if path and os.path.exists(path):
             os.remove(path)
         active_tasks.pop(uid, None)
 
 
-# ============ Web server (Render port + keep-alive) ============
+# ============ health server ============
 async def health(request):
     return web.Response(text="Bot is alive ✅")
 
@@ -605,6 +609,17 @@ async def start_web():
 
 
 async def main():
+    if not config.BOT_TOKEN:
+        raise SystemExit("❌ BOT_TOKEN missing")
+    if not config.MONGO_URI:
+        raise SystemExit("❌ MONGO_URI missing")
+    if config.OWNER_ID == 0:
+        print("⚠️ OWNER_ID not set — admin commands dead", flush=True)
+    if config.UPI_ID == "yourupi@okaxis":
+        print("⚠️ UPI_ID is placeholder — payments will fail", flush=True)
+    if not config.TERABOX_COOKIE:
+        print("⚠️ TERABOX_COOKIE empty — cookie extractor skipped", flush=True)
+
     await db.init_db()
     await start_web()
     await app.start()
@@ -616,5 +631,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    loop = asyncio.get_event_loop()
-    loop.run_until_complete(main())
+    asyncio.run(main())
