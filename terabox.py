@@ -1,10 +1,10 @@
 import re
+import json
 import httpx
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 
-# Saare known TeraBox mirror domains
 TERABOX_DOMAINS = [
     "terabox.com", "terabox.app", "teraboxapp.com", "terabox.fun",
     "terabox.co", "terabox.es", "terabox.cc", "teraboxcloud.com",
@@ -16,16 +16,16 @@ TERABOX_DOMAINS = [
     "gibibox.com", "goaibox.com", "teraboxdrive.com", "teralink.com",
 ]
 
-# URL pakadne ka regex: upar wale domains + koi bhi "tera...box" host
 _DOMAIN_ALT = "|".join(d.replace(".", r"\.") for d in TERABOX_DOMAINS)
 TERABOX_RE = re.compile(
     r"https?://[^\s/]*(?:" + _DOMAIN_ALT + r"|tera[a-z]*box[a-z]*\.[a-z]+)/\S+",
     re.IGNORECASE,
 )
 
-# API in hosts par try hogi (pehla fail -> agla)
-API_HOSTS = ["https://www.terabox.com", "https://www.1024tera.com",
-             "https://www.terabox.app"]
+# terabox.app region-block (errno 460030) deta hai, isliye hata diya
+API_HOSTS = ["https://www.terabox.com", "https://www.1024tera.com"]
+
+DEBUG = []
 
 
 def find_link(text):
@@ -34,13 +34,6 @@ def find_link(text):
 
 
 def _surl(url):
-    """
-    Har tarah ke link se share ID (surl) nikalo:
-      /s/1ABC...           -> ABC...
-      ?surl=ABC... / &surl -> ABC...
-      /sharing/link?surl=  -> wahi
-      /wap/share/filelist?surl=1ABC -> ABC
-    """
     if not url:
         return None
     m = re.search(r"[?&]surl=1?([\w-]+)", url)
@@ -49,21 +42,30 @@ def _surl(url):
     m = re.search(r"/s/1([\w-]+)", url)
     if m:
         return m.group(1)
-    # Kabhi kabhi /s/ ke baad bina '1' ke hota hai
     m = re.search(r"/s/([\w-]+)", url)
     if m:
         return m.group(1)
     return None
 
 
-def _headers(cookie, host):
+def _headers(cookie, host, referer=None):
     return {
         "User-Agent": UA,
         "Cookie": cookie,
         "Accept": "application/json, text/plain, */*",
-        "Referer": f"{host}/",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": referer or f"{host}/",
         "Origin": host,
     }
+
+
+def _json(r, label):
+    """Safe JSON parse. HTML aaye to saaf error."""
+    try:
+        return r.json()
+    except Exception:
+        body = (r.text or "")[:80].replace("\n", " ")
+        raise Exception(f"{label}: JSON nahi mila (HTTP {r.status_code}) {body}")
 
 
 def _find_js_token(html):
@@ -75,75 +77,144 @@ def _find_js_token(html):
     return None
 
 
-def _find_logid(html):
-    m = re.search(r'dp-logid=([^&"\']+)', html)
-    return m.group(1) if m else ""
-
-
-def _parse(lst):
-    files = []
-    for f in lst:
-        if str(f.get("isdir")) == "1":
-            continue
-        thumbs = f.get("thumbs") or {}
-        files.append({
-            "name": f.get("server_filename") or f.get("filename") or "file",
-            "size": int(f.get("size", 0) or 0),
-            "download_url": f.get("dlink") or "",
-            "thumb": thumbs.get("url3") or thumbs.get("url2") or thumbs.get("url1"),
-        })
-    return files
-
-
-async def _via_share_list(c, surl, cookie, host):
-    """Naya tareeka: share page -> jsToken -> /share/list (dlink deta hai)."""
-    page = await c.get(f"{host}/sharing/link?surl={surl}",
-                       headers=_headers(cookie, host))
-    html = page.text
-    js_token = _find_js_token(html)
-    if not js_token:
-        raise Exception("jsToken nahi mila (cookie expire/login nahi)")
-    logid = _find_logid(html)
-
-    params = {
-        "app_id": "250528", "web": "1", "channel": "dubox", "clienttype": "0",
-        "jsToken": js_token, "dp-logid": logid,
-        "page": "1", "num": "100", "by": "name", "order": "asc",
-        "site_referer": f"{host}/sharing/link?surl={surl}",
-        "shorturl": surl, "root": "1",
-    }
-    r = await c.get(f"{host}/share/list", params=params,
-                    headers=_headers(cookie, host))
-    j = r.json()
-    if j.get("errno") != 0 or not j.get("list"):
-        raise Exception(f"share/list errno={j.get('errno')}")
-    return _parse(j["list"])
-
-
-async def _via_shorturlinfo(c, surl, cookie, host):
-    """Purana tareeka (backup)."""
+# ---------- STEP 1: file list + shareid/uk ----------
+async def _info(c, surl, cookie, host):
     params = {
         "app_id": "250528", "web": "1", "channel": "dubox",
         "clienttype": "0", "root": "1", "shorturl": f"1{surl}",
     }
     r = await c.get(f"{host}/api/shorturlinfo", params=params,
                     headers=_headers(cookie, host))
-    j = r.json()
-    if j.get("errno") != 0 or not j.get("list"):
+    j = _json(r, "shorturlinfo")
+    if j.get("errno") != 0:
         raise Exception(f"shorturlinfo errno={j.get('errno')}")
-    return _parse(j["list"])
+    files = [f for f in (j.get("list") or []) if str(f.get("isdir")) != "1"]
+    if not files:
+        raise Exception("koi file nahi mili (folder ya private link)")
+    return {
+        "shareid": j.get("shareid"),
+        "uk": j.get("uk"),
+        "files": files,
+    }
+
+
+# ---------- STEP 2: sign + timestamp ----------
+async def _sign(c, surl, cookie, host):
+    params = {
+        "surl": f"1{surl}", "fields": '["sign","timestamp"]',
+        "channel": "dubox", "web": "1", "app_id": "250528", "clienttype": "0",
+    }
+    r = await c.get(f"{host}/share/tplconfig", params=params,
+                    headers=_headers(cookie, host,
+                                     f"{host}/sharing/link?surl={surl}"))
+    j = _json(r, "tplconfig")
+    data = j.get("data") or {}
+    if j.get("errno") != 0 or not data.get("sign"):
+        raise Exception(f"tplconfig errno={j.get('errno')} (sign nahi mila)")
+    return data["sign"], data.get("timestamp")
+
+
+# ---------- STEP 3: asli dlink ----------
+async def _dlink(c, cookie, host, sign, ts, shareid, uk, fs_id, surl):
+    params = {
+        "app_id": "250528", "web": "1", "channel": "dubox", "clienttype": "0",
+        "sign": sign, "timestamp": ts,
+        "shareid": shareid, "uk": uk, "primaryid": shareid,
+        "product": "share", "nozip": "0", "encrypt": "0",
+        "fid_list": json.dumps([int(fs_id)]),
+    }
+    r = await c.get(f"{host}/share/download", params=params,
+                    headers=_headers(cookie, host,
+                                     f"{host}/sharing/link?surl={surl}"))
+    j = _json(r, "share/download")
+    if j.get("errno") != 0:
+        raise Exception(f"share/download errno={j.get('errno')}")
+    dl = j.get("dlink")
+    if not dl and j.get("list"):
+        dl = (j["list"][0] or {}).get("dlink")
+    if not dl:
+        raise Exception("share/download: dlink khali")
+    return dl
+
+
+# ---------- Backup: jsToken + share/list ----------
+async def _share_list(c, surl, cookie, host):
+    page = await c.get(f"{host}/sharing/link?surl={surl}",
+                       headers=_headers(cookie, host))
+    token = _find_js_token(page.text)
+    if not token:
+        raise Exception("jsToken nahi mila")
+    params = {
+        "app_id": "250528", "web": "1", "channel": "dubox", "clienttype": "0",
+        "jsToken": token, "page": "1", "num": "100", "by": "name",
+        "order": "asc", "shorturl": surl, "root": "1",
+        "site_referer": f"{host}/sharing/link?surl={surl}",
+    }
+    r = await c.get(f"{host}/share/list", params=params,
+                    headers=_headers(cookie, host,
+                                     f"{host}/sharing/link?surl={surl}"))
+    j = _json(r, "share/list")
+    if j.get("errno") != 0 or not j.get("list"):
+        raise Exception(f"share/list errno={j.get('errno')}")
+    out = []
+    for f in j["list"]:
+        if str(f.get("isdir")) == "1" or not f.get("dlink"):
+            continue
+        thumbs = f.get("thumbs") or {}
+        out.append({
+            "name": f.get("server_filename", "file"),
+            "size": int(f.get("size", 0) or 0),
+            "download_url": f["dlink"],
+            "thumb": thumbs.get("url3") or thumbs.get("url2"),
+        })
+    if not out:
+        raise Exception("share/list: dlink khali")
+    return out
+
+
+async def _host_try(c, surl, cookie, host):
+    """Ek host par pura 3-step flow."""
+    # share page kholo (cookies warm up)
+    try:
+        await c.get(f"{host}/sharing/link?surl={surl}",
+                    headers=_headers(cookie, host))
+    except Exception:
+        pass
+
+    info = await _info(c, surl, cookie, host)
+    sign, ts = await _sign(c, surl, cookie, host)
+
+    out = []
+    for f in info["files"]:
+        thumbs = f.get("thumbs") or {}
+        item = {
+            "name": f.get("server_filename", "file"),
+            "size": int(f.get("size", 0) or 0),
+            "download_url": "",
+            "thumb": thumbs.get("url3") or thumbs.get("url2"),
+        }
+        try:
+            item["download_url"] = await _dlink(
+                c, cookie, host, sign, ts,
+                info["shareid"], info["uk"], f.get("fs_id"), surl,
+            )
+        except Exception as e:
+            DEBUG.append(f"{host} dlink({item['name'][:20]}): {e}")
+        out.append(item)
+
+    good = [f for f in out if str(f["download_url"]).startswith("http")]
+    if not good:
+        raise Exception("sabhi files ka dlink khali")
+    return good
 
 
 async def get_files(url, cookie):
-    """
-    Return: list of {name, size, download_url, thumb}
-    Sirf wahi files jinka http download link mila.
-    """
+    """Return: list of {name, size, download_url, thumb}"""
     if not cookie:
         raise Exception("TERABOX_COOKIE khali hai. Render Environment me daalo.")
 
+    DEBUG.clear()
     async with httpx.AsyncClient(follow_redirects=True, timeout=40) as c:
-        # Kisi bhi mirror/short link ko asli URL tak follow karo
         final_url = url
         try:
             r = await c.get(url, headers={"User-Agent": UA})
@@ -153,34 +224,39 @@ async def get_files(url, cookie):
 
         surl = _surl(final_url) or _surl(url)
         if not surl:
-            raise Exception("Link se file ID (surl) nahi mili. Link galat ya private hai.")
+            raise Exception("Link se file ID (surl) nahi mili.")
 
-        errors = []
         for host in API_HOSTS:
-            for method in (_via_share_list, _via_shorturlinfo):
-                try:
-                    files = await method(c, surl, cookie, host)
-                except Exception as e:
-                    errors.append(f"{host.split('//')[1]} {method.__name__}: {e}")
-                    continue
-                good = [f for f in files if str(f["download_url"]).startswith("http")]
-                if good:
-                    return good
-                errors.append(f"{host.split('//')[1]} {method.__name__}: dlink khali")
+            # Main: 3-step sign flow
+            try:
+                return await _host_try(c, surl, cookie, host)
+            except Exception as e:
+                DEBUG.append(f"{host} signflow: {e}")
+            # Backup: jsToken + share/list
+            try:
+                return await _share_list(c, surl, cookie, host)
+            except Exception as e:
+                DEBUG.append(f"{host} sharelist: {e}")
 
-        print("TeraBox debug:\n" + "\n".join(errors))
-        raise Exception("Download link nahi mila. Cookie expire ho sakti hai, nayi ndus daalo.")
+        print("TeraBox debug:\n" + "\n".join(DEBUG), flush=True)
+        raise Exception("Download link nahi mila. Logs me TeraBox debug dekho.")
 
 
 async def download(url, cookie, path, progress=None):
     """File disk pe stream karo. progress(done, total) optional."""
     if not url or not str(url).startswith("http"):
         raise Exception("Download link khali hai.")
-    headers = {"User-Agent": UA, "Cookie": cookie,
-               "Referer": "https://www.terabox.com/"}
+    headers = {
+        "User-Agent": UA,
+        "Cookie": cookie,
+        "Referer": "https://www.terabox.com/",
+        "Accept": "*/*",
+    }
     async with httpx.AsyncClient(follow_redirects=True, timeout=None,
                                  headers=headers) as c:
         async with c.stream("GET", url) as r:
+            if r.status_code == 403:
+                raise Exception("403: dlink block ho gaya (IP ya expired link)")
             r.raise_for_status()
             total = int(r.headers.get("content-length", 0))
             done = 0
