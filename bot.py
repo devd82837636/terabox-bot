@@ -2,6 +2,7 @@ import os
 import re
 import time
 import asyncio
+import logging
 
 from aiohttp import web
 from pyrogram import Client, filters, idle
@@ -14,14 +15,21 @@ import config
 import database as db
 import terabox
 
+# Logging Setup (Taaki Render logs me sab dikhe)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+logging.getLogger("pyrogram").setLevel(logging.WARNING)
 
+# skip_updates=True (Zaroori hai taaki pending messages clear ho jayein)
 app = Client(
     "terabox_bot",
     api_id=config.API_ID,
     api_hash=config.API_HASH,
     bot_token=config.BOT_TOKEN,
     in_memory=True,
-    skip_updates=True   # <--- YEH NAYI LINE ADD KAREIN
+    skip_updates=True
 )
 
 MENU = ReplyKeyboardMarkup(
@@ -142,7 +150,7 @@ async def fsub_guard(message):
 # ============ user commands ============
 @app.on_message(filters.command("start") & filters.private)
 async def start_cmd(_, m):
-    print(f"🔥 /start received from {m.from_user.id}", flush=True) # <--- YEH ADD KAREIN
+    print(f"🔥 /start received from {m.from_user.id}", flush=True) # <--- CHECK LOGS
     await db.add_user(m.from_user.id)
     await m.reply(
         f"👋 नमस्ते {m.from_user.first_name}!\n\n"
@@ -632,6 +640,7 @@ async def main():
     await app.stop()
 
 
+# ============ SAFE SHUTDOWN FIX ============
 if __name__ == "__main__":
     import sys
     loop = asyncio.new_event_loop()
