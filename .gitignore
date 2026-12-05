@@ -1,0 +1,7 @@
+.env
+downloads/
+*.session
+*.session-journal
+pycache/
+*.pyc
+.DS_Store
