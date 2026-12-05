@@ -21,6 +21,12 @@ DB_NAME = os.getenv("DB_NAME", "terabox_bot")
 
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "YourSupportUsername")
 
+# Premium (manual payment)
+UPI_ID = os.getenv("UPI_ID", "yourupi@okaxis")
+PRICE_1M = os.getenv("PRICE_1M", "49")
+PRICE_3M = os.getenv("PRICE_3M", "99")
+PRICE_1Y = os.getenv("PRICE_1Y", "299")
+
 # Render khud PORT deta hai, local pe 10000
 PORT = int(os.getenv("PORT", "10000"))
 
