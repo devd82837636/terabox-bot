@@ -212,12 +212,17 @@ def _tdl_sync(link, cookie):
 async def _teraboxdl(link, cookie):
     if not cookie:
         return [], "TERABOX_COOKIE khali hai"
+    print(f"🔎 TeraboxDL try: {link} | cookie length: {len(cookie)}", flush=True)
     try:
         info = await asyncio.to_thread(_tdl_sync, link, cookie)
     except ImportError:
         return [], "terabox-downloader install nahi hai"
     except Exception as e:
+        import traceback
+        print(f"❌ TeraboxDL EXCEPTION:\n{traceback.format_exc()}", flush=True)
         return [], f"error: {str(e)[:80]}"
+    # DEBUG: library ne asli me kya diya (cookie isme nahi hota)
+    print(f"🔎 TeraboxDL raw result: {repr(info)[:1200]}", flush=True)
 
     items = info if isinstance(info, list) else [info]
     out = []
