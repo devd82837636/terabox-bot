@@ -243,6 +243,47 @@ async def _teraboxdl(link, cookie):
     return (out, "") if out else ([], err or "download_link nahi mila")
 
 
+# ============ Direct TeraBox shorturlinfo (diagnostic + extractor) ============
+async def _direct_terabox(client, surl, cookie):
+    if not cookie:
+        return [], "TERABOX_COOKIE khali hai"
+    last = "no response"
+    for host in ("www.terabox.com", "www.1024tera.com"):
+        try:
+            r = await client.get(
+                f"https://{host}/api/shorturlinfo",
+                params={
+                    "shorturl": f"1{surl}", "root": "1", "web": "1",
+                    "app_id": "250528", "channel": "dubox", "clienttype": "0",
+                },
+                headers={"User-Agent": UA, "Cookie": cookie,
+                         "Referer": f"https://{host}/"},
+            )
+            print(f"🔎 shorturlinfo {host} HTTP {r.status_code}: {r.text[:600]}", flush=True)
+            data = r.json()
+        except Exception as e:
+            last = f"{host} error: {str(e)[:60]}"
+            print(f"❌ shorturlinfo {host}: {e}", flush=True)
+            continue
+        if data.get("errno") not in (0, None):
+            last = f"{host} errno {data.get('errno')} {data.get('errmsg', '')}"
+            continue
+        items = [f for f in (data.get("list") or []) if f.get("isdir") in (0, "0", None)]
+        out = []
+        for f in items:
+            dlink = f.get("dlink")
+            if isinstance(dlink, str) and dlink.startswith("http"):
+                out.append({
+                    "name": str(f.get("server_filename") or "terabox_file"),
+                    "size": _size_to_bytes(f.get("size") or 0),
+                    "download_url": dlink.replace("\\/", "/"),
+                })
+        if out:
+            return out, ""
+        last = f"{host}: {len(items)} file(s) mili par dlink nahi"
+    return [], last
+
+
 # ============ wdzone API ============
 async def _wdzone(client, link):
     api = WDZONE.format(url=link)
@@ -308,6 +349,13 @@ async def get_files(url, cookie=""):
             tdl_reason = reason
             print(f"TeraboxDL fail: {reason}", flush=True)
         problems.append("cookie-api: " + tdl_reason)
+
+        # 1b. Direct shorturlinfo
+        d_files, d_reason = await _direct_terabox(client, surl, ck)
+        if d_files:
+            print(f"✅ Direct API resolved {len(d_files)} file(s)", flush=True)
+            return d_files
+        problems.append("direct: " + d_reason)
 
         # 2. wdzone (public API, direct + proxy)
         wd_reasons = []
