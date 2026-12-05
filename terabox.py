@@ -7,12 +7,8 @@ import httpx
 
 import config
 
-
-UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/124.0 Safari/537.36"
-)
+# TeraBox Mobile App ka User-Agent (Isse block bypass karne ki koshish)
+UA = "netdisk;P2SP;2.2.60.26;android-android;4.0;JSbridge4.4.0;PanClient"
 
 WDZONE = "https://wdzone-terabox-api.vercel.app/api?url={url}"
 
@@ -118,7 +114,6 @@ def _surl(url):
 
 
 def cache_key(url):
-    """Stable cache key: share id + optional dir."""
     surl = _surl(url)
     if not surl:
         return url
@@ -152,46 +147,6 @@ def _size_to_bytes(value):
     return int(number * mult.get(unit, 1))
 
 
-# ============ wdzone parser ============
-def _parse_wdzone(j):
-    if not isinstance(j, dict):
-        return []
-    info = next((j[k] for k in j if "extracted" in str(k).lower()), None)
-    if info is None:
-        info = j
-    if isinstance(info, dict):
-        info = [info]
-    out = []
-    for f in info or []:
-        if not isinstance(f, dict):
-            continue
-        low = {str(k).lower().strip(): v for k, v in f.items()}
-
-        def pick(*words):
-            for w in words:
-                if w in low and low[w]:
-                    return low[w]
-            for w in words:
-                for k, v in low.items():
-                    if w in k and v:
-                        return v
-            return None
-
-        url = pick(
-            "direct download link", "direct_download_link",
-            "dlink", "download_url", "download_link", "download",
-        )
-        if not (isinstance(url, str) and url.startswith("http")):
-            continue
-        out.append({
-            "name": str(pick("title", "file_name", "filename", "name") or "terabox_file"),
-            "size": _size_to_bytes(pick("sizebytes", "size_bytes", "size") or 0),
-            "download_url": url,
-        })
-    return out
-
-
-# ============ cookie helper ============
 def _clean_cookie(cookie):
     c = (cookie or "").strip().strip('"').strip("'").strip()
     if not c:
@@ -203,55 +158,21 @@ def _clean_cookie(cookie):
     return c.rstrip(";") + ";"
 
 
-# ============ TeraboxDL (cookie extractor) ============
-def _tdl_sync(link, cookie):
-    from TeraboxDL import TeraboxDL
-    return TeraboxDL(cookie).get_file_info(link)
-
-
-async def _teraboxdl(link, cookie):
-    if not cookie:
-        return [], "TERABOX_COOKIE khali hai"
-    print(f"🔎 TeraboxDL try: {link} | cookie length: {len(cookie)}", flush=True)
-    try:
-        info = await asyncio.to_thread(_tdl_sync, link, cookie)
-    except ImportError:
-        return [], "terabox-downloader install nahi hai"
-    except Exception as e:
-        import traceback
-        print(f"❌ TeraboxDL EXCEPTION:\n{traceback.format_exc()}", flush=True)
-        return [], f"error: {str(e)[:80]}"
-    # DEBUG: library ne asli me kya diya (cookie isme nahi hota)
-    print(f"🔎 TeraboxDL raw result: {repr(info)[:1200]}", flush=True)
-
-    items = info if isinstance(info, list) else [info]
-    out = []
-    err = ""
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        if it.get("error"):
-            err = err or str(it["error"])[:80]
-            continue
-        url = it.get("download_link")
-        if isinstance(url, str) and url.startswith("http"):
-            out.append({
-                "name": str(it.get("file_name") or "terabox_file"),
-                "size": int(it.get("sizebytes") or 0) or _size_to_bytes(it.get("file_size")),
-                "download_url": url,
-            })
-    return (out, "") if out else ([], err or "download_link nahi mila")
-
-
 async def _share_download(client, host, surl, data, items, cookie):
-    """shorturlinfo se mile sign/shareid/uk ke saath asli dlink maangta hai."""
+    """shorturlinfo se mile data se asli download link (dlink) nikalta hai."""
     sign, ts = data.get("sign"), data.get("timestamp")
     shareid, uk = data.get("shareid"), data.get("uk")
-    missing = [n for n, v in (("sign", sign), ("ts", ts), ("shareid", shareid), ("uk", uk)) if not v]
-    print(f"🔎 share fields missing: {missing or 'none'}", flush=True)
-    if missing:
-        return [], f"{host} fields kam: {','.join(missing)}"
-    headers = {"User-Agent": UA, "Cookie": cookie, "Referer": f"https://{host}/"}
+    
+    if not (sign and ts and shareid and uk):
+        return [], f"{host} fields missing"
+
+    headers = {
+        "User-Agent": UA, 
+        "Cookie": cookie, 
+        "Referer": f"https://{host}/",
+        "x-requested-with": "XMLHttpRequest"
+    }
+    
     js = ""
     try:
         pr = await client.get(f"https://{host}/s/1{surl}", headers=headers)
@@ -259,11 +180,10 @@ async def _share_download(client, host, surl, data, items, cookie):
             r"jsToken[\"']?\s*[:=]\s*[\"']([0-9A-Fa-f]+)[\"']", pr.text
         )
         js = m.group(1) if m else ""
-        print(f"🔎 jsToken {'mila' if js else 'NAHI mila'}", flush=True)
-    except Exception as e:
-        print(f"❌ jsToken page error: {e}", flush=True)
+    except Exception:
+        pass
+        
     out = []
-    why = ""
     for f in items:
         params = {
             "app_id": "250528", "channel": "dubox", "clienttype": "0", "web": "1",
@@ -272,33 +192,42 @@ async def _share_download(client, host, surl, data, items, cookie):
         }
         if js:
             params["jsToken"] = js
+            
         try:
             r = await client.get(f"https://{host}/share/download", params=params, headers=headers)
-            print(f"🔎 share/download {host} HTTP {r.status_code}: {r.text[:500]}", flush=True)
             j = r.json()
+            lst = j.get("list")
+            dl = j.get("dlink") or ((lst[0].get("dlink") or None) if isinstance(lst, list) and lst and isinstance(lst[0], dict) else None)
+            
+            if isinstance(dl, str) and dl.startswith("http"):
+                out.append({
+                    "name": str(f.get("server_filename") or "terabox_file"),
+                    "size": _size_to_bytes(f.get("size") or 0),
+                    "download_url": dl,
+                })
+            else:
+                err = j.get("errno")
+                if err:
+                    print(f"❌ share/download errno: {err} {j.get('errmsg')}", flush=True)
         except Exception as e:
             print(f"❌ share/download error: {e}", flush=True)
-            why = f"{host} share/download error {str(e)[:40]}"
-            continue
-        lst = j.get("list")
-        dl = j.get("dlink") or ((lst[0].get("dlink") or None) if isinstance(lst, list) and lst and isinstance(lst[0], dict) else None)
-        if isinstance(dl, str) and dl.startswith("http"):
-            out.append({
-                "name": str(f.get("server_filename") or "terabox_file"),
-                "size": _size_to_bytes(f.get("size") or 0),
-                "download_url": dl,
-            })
-        else:
-            why = f"{host} share/download errno {j.get('errno')} {str(j.get('errmsg') or j.get('show_msg') or '')[:40]} jsToken={'yes' if js else 'no'}"
-    return out, why
+            
+    return out, ""
 
 
-# ============ Direct TeraBox shorturlinfo (diagnostic + extractor) ============
 async def _direct_terabox(client, surl, cookie):
     if not cookie:
         return [], "TERABOX_COOKIE khali hai"
+        
     reasons = []
     for host in ("www.terabox.com", "www.1024tera.com"):
+        headers = {
+            "User-Agent": UA, 
+            "Cookie": cookie, 
+            "Referer": f"https://{host}/",
+            "x-requested-with": "XMLHttpRequest"
+        }
+        
         try:
             r = await client.get(
                 f"https://{host}/api/shorturlinfo",
@@ -306,20 +235,21 @@ async def _direct_terabox(client, surl, cookie):
                     "shorturl": f"1{surl}", "root": "1", "web": "1",
                     "app_id": "250528", "channel": "dubox", "clienttype": "0",
                 },
-                headers={"User-Agent": UA, "Cookie": cookie,
-                         "Referer": f"https://{host}/"},
+                headers=headers,
             )
-            print(f"🔎 shorturlinfo {host} HTTP {r.status_code}: {r.text[:600]}", flush=True)
             data = r.json()
         except Exception as e:
-            reasons.append(f"{host} error: {str(e)[:50]}")
-            print(f"❌ shorturlinfo {host}: {e}", flush=True)
+            reasons.append(f"{host} request error")
             continue
+            
         if data.get("errno") not in (0, None):
-            reasons.append(f"{host} info errno {data.get('errno')} {str(data.get('errmsg', ''))[:30]}")
+            reasons.append(f"{host} info errno {data.get('errno')}")
             continue
+            
         items = [f for f in (data.get("list") or []) if f.get("isdir") in (0, "0", None)]
         out = []
+        
+        # Agar list me direct dlink mil jaye
         for f in items:
             dlink = f.get("dlink")
             if isinstance(dlink, str) and dlink.startswith("http"):
@@ -328,43 +258,19 @@ async def _direct_terabox(client, surl, cookie):
                     "size": _size_to_bytes(f.get("size") or 0),
                     "download_url": dlink,
                 })
-        why = ""
+                
+        # Agar nahi mila, toh share/download se nikalne ki koshish karein
         if not out and items:
-            out, why = await _share_download(client, host, surl, data, items, cookie)
+            out, _ = await _share_download(client, host, surl, data, items, cookie)
+            
         if out:
             return out, ""
-        reasons.append(why or f"{host}: {len(items)} file(s), dlink nahi")
-    return [], " ; ".join(reasons)
+            
+        reasons.append(f"{host} files mili par dlink nahi")
+        
+    return [], " | ".join(reasons)
 
 
-# ============ wdzone API ============
-async def _wdzone(client, link):
-    api = WDZONE.format(url=link)
-    tries = [("direct", api)]
-    if config.DOWNLOAD_PROXY:
-        tries.append(
-            ("proxy", config.DOWNLOAD_PROXY.rstrip("/") + "/?url=" + quote(api, safe=""))
-        )
-    reasons = []
-    for label, a in tries:
-        try:
-            r = await client.get(a, headers={"User-Agent": UA})
-            print(f"wdzone {label} {r.status_code}: {r.text[:150]}", flush=True)
-            try:
-                files = _parse_wdzone(r.json())
-            except Exception:
-                reasons.append(f"{label} HTTP {r.status_code}, JSON nahi")
-                continue
-            if files:
-                return files, ""
-            reasons.append(f"{label} HTTP {r.status_code}, files khali")
-        except Exception as e:
-            print(f"wdzone {label} error: {e}", flush=True)
-            reasons.append(f"{label} error: {str(e)[:60]}")
-    return [], "; ".join(reasons)
-
-
-# ============ main extractor ============
 async def get_files(url, cookie=""):
     normalized = find_link(url) or _normalize_url(url)
     if not normalized:
@@ -372,61 +278,20 @@ async def get_files(url, cookie=""):
 
     timeout = httpx.Timeout(connect=30.0, read=45.0, write=30.0, pool=30.0)
     surl = _surl(normalized)
+    if not surl:
+        raise Exception("Link se ID nahi mili.")
 
-    cands = []
-    if surl:
-        cands += [
-            f"https://terasharelink.com/s/1{surl}",
-            f"https://www.1024tera.com/s/1{surl}",
-        ]
-    if normalized not in cands:
-        cands.append(normalized)
-
-    problems = []
+    ck = _clean_cookie(cookie)
 
     async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-        # 1. TeraboxDL (needs cookie)
-        ck = _clean_cookie(cookie)
-        tdl_links = []
-        if surl:
-            tdl_links = [
-                f"https://www.terabox.app/s/1{surl}",
-                f"https://www.1024terabox.com/s/1{surl}",
-            ]
-        tdl_reason = "link se ID nahi mili"
-        for link in tdl_links:
-            files, reason = await _teraboxdl(link, ck)
-            if files:
-                print(f"✅ TeraboxDL resolved {len(files)} file(s)", flush=True)
-                return files
-            tdl_reason = reason
-            print(f"TeraboxDL fail: {reason}", flush=True)
-        problems.append("cookie-api: " + tdl_reason)
-
-        # 1b. Direct shorturlinfo
-        d_files, d_reason = await _direct_terabox(client, surl, ck)
-        if d_files:
-            print(f"✅ Direct API resolved {len(d_files)} file(s)", flush=True)
-            return d_files
-        problems.append("direct: " + d_reason)
-
-        # 2. wdzone (public API, direct + proxy)
-        wd_reasons = []
-        for link in cands:
-            files, reason = await _wdzone(client, link)
-            if files:
-                print(f"✅ wdzone resolved {len(files)} file(s)", flush=True)
-                return files
-            wd_reasons.append(reason)
-        problems.append("wdzone: " + (wd_reasons[0] if wd_reasons else "fail"))
-
-    raise Exception(
-        "Link resolve nahi hua (share private/expired ho sakta hai). "
-        + " | ".join(problems)
-    )
+        files, reason = await _direct_terabox(client, surl, ck)
+        if files:
+            print(f"✅ Resolved {len(files)} file(s) via App API", flush=True)
+            return files
+            
+    raise Exception("TeraBox ne request block kar di hai. " + reason)
 
 
-# ============ downloader ============
 async def download(url, cookie="", path="file", progress=None, proxy=""):
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise Exception("Download URL invalid ya khali hai.")
@@ -456,11 +321,12 @@ async def download(url, cookie="", path="file", progress=None, proxy=""):
 
     for label, fetch_url, send_cookie in targets:
         _cleanup()
+        # Download me bhi Mobile App UA aur header use kar rahe hain
         headers = {
             "User-Agent": UA,
             "Accept": "*/*",
-            "Connection": "keep-alive",
             "Referer": "https://www.terabox.com/",
+            "x-requested-with": "XMLHttpRequest"
         }
         if send_cookie and cookie:
             headers["Cookie"] = cookie
