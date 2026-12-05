@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: terabox-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: FSUB_CHANNELS
+        sync: false
+      - key: TERABOX_COOKIE
+        sync: false
+      - key: MONGO_URI
+        sync: false
+      - key: DB_NAME
+        value: "terabox_bot"
+      - key: FREE_LIMIT
+        value: "3"
+      - key: SUPPORT_USERNAME
+        sync: false
