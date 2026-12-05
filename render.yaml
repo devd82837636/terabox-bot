@@ -28,3 +28,11 @@ services:
         value: "3"
       - key: SUPPORT_USERNAME
         sync: false
+      - key: UPI_ID
+        sync: false
+      - key: PRICE_1M
+        value: "49"
+      - key: PRICE_3M
+        value: "99"
+      - key: PRICE_1Y
+        value: "299"
