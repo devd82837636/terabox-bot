@@ -435,7 +435,7 @@ async def download(
 
     if proxy:
         targets.append(
-            ("Cloudflare proxy", f"{proxy}/?url={quote(url, safe='')}", False)
+            ("Cloudflare proxy", f"{proxy}/?url={quote(url, safe='')}", True) # Proxy ko bhi cookie bhejenge
         )
 
     targets.append(("Direct TeraBox", url, True))
@@ -504,13 +504,19 @@ async def download(
             if downloaded_size <= 0:
                 raise Exception("Downloaded file empty hai.")
                 
-            # --- YE NAYA CHECK ADD KAR DIYA GAYA HAI ---
+            # --- NAYA LOGIC: Agar file 1KB se choti hai ---
             if downloaded_size < 1024:
-                raise Exception("TeraBox ne corrupt ya error file bheji hai (Bypass/Expired).")
-            # -------------------------------------------
+                error_content = ""
+                try:
+                    with open(temp_path, "r", errors="ignore") as f:
+                        error_content = f.read()[:200] # Pehle 200 characters
+                except:
+                    pass
+                print(f"❌ Corrupt file from {label}. Content: {error_content}", flush=True)
+                raise Exception(f"TeraBox error (Bypass/Expired) via {label}")
+            # ----------------------------------------------
 
             os.replace(temp_path, path)
-
             print(f"✅ Downloaded through {label}: {downloaded_size} bytes", flush=True)
             return path
 
