@@ -70,12 +70,19 @@ async def consume(user_id):
 
 
 async def set_premium(user_id, days):
-    until = int(time.time()) + days * 86400
+    """Agar pehle se premium hai to din usi expiry me jud jayenge."""
+    now = int(time.time())
+    u = await get_user(user_id)
+    base = now
+    if u and u.get("is_premium") and u.get("premium_until", 0) > now:
+        base = u["premium_until"]
+    until = base + days * 86400
     await users.update_one(
         {"user_id": user_id},
         {"$set": {"is_premium": True, "premium_until": until}},
         upsert=True,
     )
+    return until
 
 
 async def remove_premium(user_id):
@@ -83,6 +90,15 @@ async def remove_premium(user_id):
         {"user_id": user_id},
         {"$set": {"is_premium": False, "premium_until": 0}},
     )
+
+
+async def premium_users():
+    out = []
+    async for u in users.find(
+        {"is_premium": True, "premium_until": {"$gt": int(time.time())}}
+    ):
+        out.append((u["user_id"], u.get("premium_until", 0)))
+    return out
 
 
 async def get_cache(url_key):
