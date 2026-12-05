@@ -243,6 +243,54 @@ async def _teraboxdl(link, cookie):
     return (out, "") if out else ([], err or "download_link nahi mila")
 
 
+async def _share_download(client, host, surl, data, items, cookie):
+    """shorturlinfo se mile sign/shareid/uk ke saath asli dlink maangta hai."""
+    sign, ts = data.get("sign"), data.get("timestamp")
+    shareid, uk = data.get("shareid"), data.get("uk")
+    print(
+        f"🔎 share fields: sign={'ok' if sign else 'NO'} ts={'ok' if ts else 'NO'} "
+        f"shareid={'ok' if shareid else 'NO'} uk={'ok' if uk else 'NO'}",
+        flush=True,
+    )
+    if not (sign and ts and shareid and uk):
+        return []
+    headers = {"User-Agent": UA, "Cookie": cookie, "Referer": f"https://{host}/"}
+    js = ""
+    try:
+        pr = await client.get(f"https://{host}/s/1{surl}", headers=headers)
+        m = re.search(r"fn%28%22([0-9A-Fa-f]+)%22%29", pr.text) or re.search(
+            r"jsToken[\"']?\s*[:=]\s*[\"']([0-9A-Fa-f]+)[\"']", pr.text
+        )
+        js = m.group(1) if m else ""
+        print(f"🔎 jsToken {'mila' if js else 'NAHI mila'}", flush=True)
+    except Exception as e:
+        print(f"❌ jsToken page error: {e}", flush=True)
+    out = []
+    for f in items:
+        params = {
+            "app_id": "250528", "channel": "dubox", "clienttype": "0", "web": "1",
+            "sign": sign, "timestamp": ts, "shareid": shareid, "uk": uk,
+            "product": "share", "nozip": "0", "fid_list": f"[{f.get('fs_id')}]",
+        }
+        if js:
+            params["jsToken"] = js
+        try:
+            r = await client.get(f"https://{host}/share/download", params=params, headers=headers)
+            print(f"🔎 share/download {host} HTTP {r.status_code}: {r.text[:500]}", flush=True)
+            j = r.json()
+        except Exception as e:
+            print(f"❌ share/download error: {e}", flush=True)
+            continue
+        dl = j.get("dlink") or ((j.get("list") or [{}])[0].get("dlink") if isinstance(j.get("list"), list) else None)
+        if isinstance(dl, str) and dl.startswith("http"):
+            out.append({
+                "name": str(f.get("server_filename") or "terabox_file"),
+                "size": _size_to_bytes(f.get("size") or 0),
+                "download_url": dl,
+            })
+    return out
+
+
 # ============ Direct TeraBox shorturlinfo (diagnostic + extractor) ============
 async def _direct_terabox(client, surl, cookie):
     if not cookie:
@@ -278,6 +326,8 @@ async def _direct_terabox(client, surl, cookie):
                     "size": _size_to_bytes(f.get("size") or 0),
                     "download_url": dlink.replace("\\/", "/"),
                 })
+        if not out and items:
+            out = await _share_download(client, host, surl, data, items, cookie)
         if out:
             return out, ""
         last = f"{host}: {len(items)} file(s) mili par dlink nahi"
